@@ -1,1304 +1,2656 @@
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Futsal Scout 5x5 | Аналитика и карточки любительского мини-футбола</title>
-  
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Font Awesome -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <!-- html2canvas for card export -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-  <!-- Canvas Confetti -->
-  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
-
-  <link rel="stylesheet" href="/style.css?v=2">
-</head>
-<body class="bg-slate-950 text-slate-100 min-h-screen font-sans selection:bg-amber-500 selection:text-slate-900">
-
-  <!-- Навигация -->
-  <header class="border-b border-slate-800/80 bg-slate-900/60 backdrop-blur sticky top-0 z-50">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center shadow-lg shadow-amber-500/20 text-slate-950 font-black text-xl">
-          5×5
-        </div>
-        <div>
-          <h1 class="text-lg font-black tracking-wider uppercase bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-500 bg-clip-text text-transparent">
-            Futsal Scout Hub
-          </h1>
-          <p class="text-xs text-slate-400 font-medium">Аналитика любительского мини-футбола & FUT Cards</p>
-        </div>
-      </div>
-
-      <!-- Вкладки -->
-      <nav class="flex items-center gap-1 bg-slate-950/70 p-1.5 rounded-xl border border-slate-800 text-sm font-semibold">
-        <button onclick="switchTab('player-card')" id="tab-btn-player-card" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 bg-amber-500 text-slate-950 shadow">
-          <i class="fa-solid fa-id-card"></i> Карточка игрока
-        </button>
-        <button onclick="switchTab('favorites')" id="tab-btn-favorites" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-star text-amber-400"></i> Избранное (<span id="fav-counter">0</span>)
-        </button>
-        <button onclick="switchTab('teams-search')" id="tab-btn-teams-search" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-shield-halved text-sky-400"></i> Команды (3 лиги)
-        </button>
-        <button onclick="switchTab('lineup')" id="tab-btn-lineup" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-people-group text-emerald-400"></i> Пятёрка 5х5
-        </button>
-        <button onclick="switchTab('head-to-head')" id="tab-btn-head-to-head" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-fire text-amber-400"></i> Битвы (1х1 / 5х5)
-        </button>
-        <button onclick="switchTab('teams-preview')" id="tab-btn-teams-preview" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-shield-halved"></i> Превью матча
-        </button>
-        <button onclick="switchTab('import-data')" id="tab-btn-import-data" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
-          <i class="fa-solid fa-cloud-arrow-down"></i> Парсер / Импорт
-        </button>
-      </nav>
-    </div>
-  </header>
-
-  <main class="max-w-7xl mx-auto px-4 py-8">
-
-    <!-- Универсальный поиск игроков по всем 3 сайтам -->
-    <div class="mb-8 bg-gradient-to-r from-slate-900 via-slate-900/90 to-slate-950 border border-slate-800 p-6 rounded-3xl shadow-xl">
-      <div class="flex flex-col md:flex-row items-center justify-between gap-4">
-        <div class="flex-1 w-full">
-          <div class="flex items-center justify-between mb-2">
-            <label class="block text-xs font-bold uppercase tracking-wider text-amber-400">
-              <i class="fa-solid fa-magnifying-glass mr-1"></i> Поиск игрока по всем 3 лигам (Лига 5х5, Лига Старт, ФФГЭ):
-            </label>
-            <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
-              <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
-              <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
-              <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ Наградион</span>
-            </div>
-          </div>
-          <div class="relative flex items-center">
-            <input id="global-search-input" type="text" placeholder="Введите фамилию (например: Ершов, Борисевич, Бахарев)..." 
-                   onkeydown="if(event.key==='Enter') doGlobalSearch()"
-                   class="w-full bg-slate-950 border-2 border-slate-700 focus:border-amber-400 text-white rounded-2xl px-5 py-3.5 text-sm font-medium focus:outline-none transition shadow-inner">
-            <button onclick="doGlobalSearch()" class="absolute right-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black rounded-xl text-xs transition active:scale-95 shadow">
-              <i class="fa-solid fa-magnifying-glass mr-1"></i> Найти во всех лигах
-            </button>
-          </div>
-        </div>
-      </div>
-      
-      <!-- Блок результатов глобального поиска -->
-      <div id="global-search-results" class="hidden mt-5 pt-4 border-t border-slate-800">
-        <div class="flex items-center justify-between mb-3">
-          <span class="text-xs font-bold uppercase tracking-wider text-slate-400" id="search-results-heading">Результаты поиска:</span>
-          <button onclick="document.getElementById('global-search-results').classList.add('hidden')" class="text-xs text-slate-500 hover:text-white">Скрыть</button>
-        </div>
-        <div id="global-search-cards" class="space-y-3">
-          <!-- Динамический список найденных игроков -->
-        </div>
-      </div>
-    </div>
-
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА 1: КАРТОЧКА ИГРОКА                -->
-    <!-- ========================================== -->
-    <div id="tab-player-card" class="tab-content block">
-      
-      <!-- Панель быстрых пресетов -->
-      <div class="mb-6 flex flex-wrap items-center justify-between gap-4 bg-slate-900/60 border border-slate-800 p-4 rounded-2xl">
-        <div class="flex items-center gap-2 text-sm text-slate-400 font-medium">
-          <i class="fa-solid fa-users-viewfinder text-amber-400"></i>
-          <span>Быстрый выбор типичных игроков:</span>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="loadPreset('pivot')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
-            🎯 Иван (Столп-бомбардир)
-          </button>
-          <button onclick="loadPreset('ala')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
-            ⚡ Артем (Ала / Диспетчер)
-          </button>
-          <button onclick="loadPreset('fixo')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
-            🛡️ Сергей (Фиксо / Костолом)
-          </button>
-          <button onclick="loadPreset('goleiro')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
-            🧤 Михаил (Вратарь-гоняла)
-          </button>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        
-        <!-- Левая колонка: 3D Карточка игрока -->
-        <div class="lg:col-span-5 flex flex-col items-center">
-          
-          <div id="fut-card-container" class="relative group perspective-1000 mb-6">
-            <!-- Сама карточка -->
-            <div id="fut-card" class="fut-card-body w-[320px] sm:w-[350px] h-[520px] rounded-3xl p-6 relative flex flex-col justify-between overflow-hidden shadow-2xl transition-transform duration-300">
-              
-              <!-- Голографический блик -->
-              <div class="card-glare absolute inset-0 pointer-events-none"></div>
-
-              <!-- Верхняя часть: Рейтинг, Позиция, Фото/Аватар -->
-              <div class="relative z-10 flex justify-between items-start">
-                <div>
-                  <div id="card-ovr" class="text-5xl font-black tracking-tighter leading-none card-text-gold">88</div>
-                  <div id="card-pos" class="text-xl font-extrabold uppercase tracking-wider card-text-gold">PIV</div>
-                  <div class="text-[11px] font-bold text-amber-200/70 tracking-widest uppercase mt-0.5" id="card-role-title">Столп</div>
-                  
-                  <div class="mt-4 flex flex-col gap-1.5">
-                    <div id="card-flag" class="text-xl">🇷🇺</div>
-                    <div class="text-xs font-bold text-slate-300 truncate max-w-[90px]" id="card-team-short">Локо 5х5</div>
-                  </div>
-                </div>
-
-                <!-- Фото или Силуэт -->
-                <div class="relative flex-1 flex justify-end">
-                  <div class="w-36 h-44 rounded-2xl overflow-hidden relative border border-amber-400/30 bg-slate-900/60 flex items-center justify-center shadow-inner group/photo">
-                    <img id="card-avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 180' fill='%23d4af37'><rect width='140' height='180' fill='%23111827'/><circle cx='70' cy='55' r='28' fill='%23f59e0b'/><path d='M25 150 C25 105 50 95 70 95 C90 95 115 105 115 150 Z' fill='%23f59e0b'/><circle cx='70' cy='140' r='12' fill='%23111827'/><path d='M70 130 L70 150 M60 140 L80 140' stroke='%23f59e0b' stroke-width='2'/></svg>" alt="Avatar" class="w-full h-full object-cover">
-                    <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent pointer-events-none"></div>
-                    <!-- Оверлей быстрой смены фото -->
-                    <div class="absolute inset-0 bg-slate-950/80 opacity-0 group-hover/photo:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 p-2 text-center cursor-pointer" onclick="document.getElementById('custom-avatar-file').click()">
-                      <i class="fa-solid fa-camera text-amber-400 text-lg"></i>
-                      <span class="text-[10px] font-bold text-white leading-tight">Сменить фото</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Середина: Имя игрока -->
-              <div class="relative z-10 text-center my-1 border-t border-b border-amber-400/30 py-2">
-                <h3 id="card-name" class="text-2xl font-black uppercase tracking-wider card-text-gold truncate">
-                  ИВАН ПЕТРОВ
-                </h3>
-                <p id="card-team" class="text-xs font-bold text-amber-200/80 tracking-widest uppercase">
-                  ЛФК «ЗЕНИТ» МИНИ
-                </p>
-              </div>
-
-              <!-- Характеристики 5x5 -->
-              <div class="relative z-10 grid grid-cols-2 gap-x-4 gap-y-1.5 px-3 py-2 bg-slate-950/60 rounded-2xl border border-amber-400/20 backdrop-blur-sm">
-                <div class="flex items-center justify-between">
-                  <span id="stat-fin" class="text-xl font-black card-text-gold">91</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">FIN <span class="text-[9px] font-normal text-slate-400">(Голы)</span></span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <span id="stat-vis" class="text-xl font-black card-text-gold">79</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">VIS <span class="text-[9px] font-normal text-slate-400">(Плеймейкер)</span></span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <span id="stat-imp" class="text-xl font-black card-text-gold">94</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">IMP <span class="text-[9px] font-normal text-slate-400">(Влияние)</span></span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <span id="stat-disc" class="text-xl font-black card-text-gold">65</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">DISC <span class="text-[9px] font-normal text-slate-400">(Фолы)</span></span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <span id="stat-att" class="text-xl font-black card-text-gold">98</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">EXP <span class="text-[9px] font-normal text-slate-400">(Опыт)</span></span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <span id="stat-clutch" class="text-xl font-black card-text-gold">87</span>
-                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">THR <span class="text-[9px] font-normal text-slate-400">(Угроза)</span></span>
-                </div>
-              </div>
-
-              <!-- Бейджи футзала -->
-              <div class="relative z-10 flex items-center justify-center gap-1.5 flex-wrap pt-2" id="card-badges-container">
-                <!-- Значки динамически добавятся сюда -->
-              </div>
-
-            </div>
-          </div>
-
-          <!-- Блок управления фото игрока -->
-          <div class="w-[320px] sm:w-[350px] mb-3 bg-slate-900/80 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2 shadow">
-            <input type="file" id="custom-avatar-file" accept="image/*" class="hidden" onchange="handleAvatarFileUpload(event)">
-            <button onclick="document.getElementById('custom-avatar-file').click()" class="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-slate-700">
-              <i class="fa-solid fa-image text-amber-400"></i> Загрузить фото
-            </button>
-            <button onclick="pasteAvatarFromClipboard()" class="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-slate-700" title="Вставить из буфера обмена (Ctrl+V)">
-              <i class="fa-solid fa-paste text-sky-400"></i> Вставить из буфера
-            </button>
-          </div>
-
-          <!-- Кнопка скачать карточку -->
-          <button onclick="exportCard()" class="w-[320px] sm:w-[350px] py-3 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black flex items-center justify-center gap-3 shadow-lg shadow-amber-500/20 active:scale-95 transition">
-            <i class="fa-solid fa-download"></i> Скачать карточку в PNG
-          </button>
-
-          <!-- Кнопка сохранить в избранное (SQLite) -->
-          <button onclick="saveCurrentToFavorites()" class="w-[320px] sm:w-[350px] py-3 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 border border-amber-500/30 font-black flex items-center justify-center gap-2 mt-3 transition active:scale-95 shadow">
-            <i class="fa-solid fa-star"></i> Сохранить в избранное (База данных)
-          </button>
-        </div>
-
-        <!-- Правая колонка: Форма ввода статы + Радар + Отчет -->
-        <div class="lg:col-span-7 flex flex-col gap-6">
-
-          <!-- Переключатель источника данных игрока (Все сайты vs Лига 5х5 vs Лига Старт) -->
-          <div id="card-source-selector" class="hidden bg-slate-900/90 border border-amber-500/30 p-4 rounded-3xl shadow-lg">
-            <div class="flex items-center justify-between mb-2.5">
-              <div class="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
-                <i class="fa-solid fa-layer-group"></i> Выбор источника статистики:
-              </div>
-              <span id="active-source-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
-                Все лиги суммарно
-              </span>
-            </div>
-            <div class="flex flex-wrap gap-2" id="source-toggle-buttons">
-              <!-- Динамические кнопки -->
-            </div>
-          </div>
-
-          <!-- Переключатель команд игрока (Все команды vs Уралхиммаш vs Спортмастер) -->
-          <div id="card-team-selector" class="hidden bg-slate-900/90 border border-amber-500/30 p-4 rounded-3xl shadow-lg">
-            <div class="flex items-center justify-between mb-2.5">
-              <div class="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
-                <i class="fa-solid fa-shirt"></i> Выбор команды игрока:
-              </div>
-              <span id="active-team-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
-                Все команды суммарно
-              </span>
-            </div>
-            <div class="flex flex-wrap gap-2" id="team-toggle-buttons">
-              <!-- Динамические кнопки команд -->
-            </div>
-          </div>
-
-          <!-- Редактор статы игрока -->
-          <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
-            <h2 class="text-lg font-black text-white mb-4 flex items-center gap-2">
-              <i class="fa-solid fa-sliders text-amber-400"></i> Реальные показатели из протокола
-            </h2>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-              <div>
-                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Имя и Фамилия</label>
-                <input id="input-name" type="text" value="Иван Петров" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
-              </div>
-
-              <div>
-                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Команда</label>
-                <input id="input-team" type="text" value="ЛФК «Зенит» Мини" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
-              </div>
-
-              <div>
-                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Футзальное амплуа</label>
-                <select id="input-pos" onchange="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
-                  <option value="PIV">Столп (Пивот) — Наконечник</option>
-                  <option value="ALA">Бровка / Универсал (Ала)</option>
-                  <option value="FIX">Защитник / Столб (Фиксо)</option>
-                  <option value="GK">Вратарь (Голкипер)</option>
-                </select>
-              </div>
-
-              <div>
-                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Ссылка на фото (URL)</label>
-                <input id="input-avatar" type="text" value="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 180' fill='%23d4af37'><rect width='140' height='180' fill='%23111827'/><circle cx='70' cy='55' r='28' fill='%23f59e0b'/><path d='M25 150 C25 105 50 95 70 95 C90 95 115 105 115 150 Z' fill='%23f59e0b'/><circle cx='70' cy='140' r='12' fill='%23111827'/><path d='M70 130 L70 150 M60 140 L80 140' stroke='%23f59e0b' stroke-width='2'/></svg>" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
-              </div>
-            </div>
-
-            <!-- Ползунки статистики -->
-            <div class="mt-6 pt-6 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs font-bold">
-              
-              <!-- Матчи -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>Матчи (игрока / команды):</span>
-                  <span id="val-matches" class="text-white font-bold">14 / 14</span>
-                </div>
-                <div class="flex gap-2">
-                  <input id="input-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-                  <input id="input-team-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" title="Всего туров команды" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-slate-300">
-                </div>
-              </div>
-
-              <!-- Голы -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>Голы:</span>
-                  <span id="val-goals" class="text-amber-400 font-bold">22</span>
-                </div>
-                <input id="input-goals" type="number" min="0" max="100" value="22" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-              </div>
-
-              <!-- Передачи -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>Ассисты:</span>
-                  <span id="val-assists" class="text-amber-400 font-bold">9</span>
-                </div>
-                <input id="input-assists" type="number" min="0" max="100" value="9" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-              </div>
-
-              <!-- Желтые карточки -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>Желтые (ЖК):</span>
-                  <span id="val-yc" class="text-yellow-400 font-bold">3</span>
-                </div>
-                <input id="input-yc" type="number" min="0" max="20" value="3" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-              </div>
-
-              <!-- Красные карточки -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>Красные (КК):</span>
-                  <span id="val-rc" class="text-red-400 font-bold">0</span>
-                </div>
-                <input id="input-rc" type="number" min="0" max="5" value="0" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-              </div>
-
-              <!-- MVP матчей -->
-              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
-                <div class="flex justify-between text-slate-400 mb-1">
-                  <span>MVP тура / матча:</span>
-                  <span id="val-mvp" class="text-emerald-400 font-bold">5</span>
-                </div>
-                <input id="input-mvp" type="number" min="0" max="20" value="5" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
-              </div>
-
-            </div>
-
-            <!-- Дополнительные флаги (приколюхи) -->
-            <div class="mt-4 pt-4 border-t border-slate-800 flex flex-wrap gap-4 text-xs font-semibold">
-              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
-                <input type="checkbox" id="flag-morning" checked onchange="recalcCard()" class="rounded accent-amber-500">
-                <span>⏰ Играет в утренние слоты (9:00 - 11:00)</span>
-              </label>
-
-              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
-                <input type="checkbox" id="flag-fifth" onchange="recalcCard()" class="rounded accent-amber-500">
-                <span>👕 Играет 5-го полевого (в манишке)</span>
-              </label>
-
-              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
-                <input type="checkbox" id="flag-backpost" checked onchange="recalcCard()" class="rounded accent-amber-500">
-                <span>🎯 Король дальней штанги</span>
-              </label>
-            </div>
-
-          </div>
-
-          <!-- Радар навыков + AI-скаут отчет -->
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-            
-            <!-- Радар диаграмма -->
-            <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-col items-center">
-              <h3 class="text-sm font-black text-slate-300 mb-2 uppercase tracking-wider flex items-center gap-2">
-                <i class="fa-solid fa-chart-pie text-amber-400"></i> Радар качеств
-              </h3>
-              <div class="w-full h-56 relative flex items-center justify-center">
-                <canvas id="skillsRadar"></canvas>
-              </div>
-            </div>
-
-            <!-- Скаутский вердикт -->
-            <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-col justify-between">
-              <div>
-                <h3 class="text-sm font-black text-slate-300 mb-2 uppercase tracking-wider flex items-center gap-2">
-                  <i class="fa-solid fa-clipboard-user text-amber-400"></i> Досье скаута
-                </h3>
-                <div id="scout-summary" class="text-xs leading-relaxed text-slate-300 space-y-2">
-                  <!-- Сюда сгенерируется текст -->
-                </div>
-              </div>
-
-              <div class="mt-4 pt-3 border-t border-slate-800/80">
-                <div class="text-[11px] font-bold text-amber-400 uppercase tracking-wider mb-1">Рекомендация тренеру:</div>
-                <div id="coach-tip" class="text-xs text-slate-400 italic">
-                  <!-- Совет тренеру -->
-                </div>
-              </div>
-            </div>
-
-          </div>
-
-        </div>
-
-      </div>
-
-    </div>
-
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА 2: ДУЭЛЬ ИГРОКОВ (H2H)             -->
-    <!-- ========================================== -->
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА: ПОИСК И СТАТИСТИКА КОМАНД        -->
-    <!-- ========================================== -->
-    <div id="tab-teams-search" class="tab-content hidden">
-      <div class="mb-8 bg-gradient-to-r from-slate-900 via-slate-900/90 to-slate-950 border border-slate-800 p-6 rounded-3xl shadow-xl">
-        <div class="flex flex-col md:flex-row items-center justify-between gap-4">
-          <div class="flex-1 w-full">
-            <div class="flex items-center justify-between mb-2">
-              <label class="block text-xs font-bold uppercase tracking-wider text-sky-400">
-                <i class="fa-solid fa-shield-halved mr-1"></i> Поиск команды по всем 3 сайтам (Лига 5х5, Лига Старт, ФФГЭ):
-              </label>
-              <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
-                <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
-                <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
-                <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ</span>
-              </div>
-            </div>
-            <div class="relative flex items-center">
-              <input id="teams-search-input" type="text" placeholder="Введите название команды (например: Спортмастер, Рифей, Солянка, Полином)..." 
-                     onkeydown="if(event.key==='Enter') doTeamsSearch()"
-                     class="w-full bg-slate-950 border-2 border-slate-700 focus:border-sky-400 text-white rounded-2xl px-5 py-3.5 text-sm font-medium focus:outline-none transition shadow-inner">
-              <button onclick="doTeamsSearch()" class="absolute right-2 px-5 py-2.5 bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-400 hover:to-sky-500 text-slate-950 font-black rounded-xl text-xs transition active:scale-95 shadow">
-                <i class="fa-solid fa-magnifying-glass mr-1"></i> Найти команду
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div id="teams-search-results" class="hidden mt-6 pt-5 border-t border-slate-800">
-          <div class="flex items-center justify-between mb-4">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-400" id="teams-results-heading">Результаты поиска команд:</span>
-            <button onclick="document.getElementById('teams-search-results').classList.add('hidden')" class="text-xs text-slate-500 hover:text-white">Скрыть</button>
-          </div>
-          <div id="teams-search-cards" class="space-y-4">
-            <!-- Динамические карточки команд -->
-          </div>
-        </div>
-      </div>
-    </div>
-
-    
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА: СТАРТОВАЯ ПЯТЁРКА (LINEUP 5X5)   -->
-    <!-- ========================================== -->
-    <div id="tab-lineup" class="tab-content hidden">
-      <div class="bg-slate-900/80 border border-slate-800 p-6 rounded-3xl mb-8 shadow-2xl">
-        
-        <!-- Верхняя панель: Заголовок, выбор тактики, кнопки -->
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6 border-b border-slate-800 pb-5">
-          <div>
-            <h2 class="text-xl font-black text-white flex items-center gap-2.5">
-              <i class="fa-solid fa-people-group text-emerald-400"></i> Стартовая пятёрка (Lineup 5x5)
-            </h2>
-            <p class="text-xs text-slate-400 mt-1">
-              Расставьте игроков на паркете из вашей базы избранного. При наведении на игрока открывается его скаут-статистика!
-            </p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-3">
-            <!-- Селектор схемы -->
-            <div class="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
-              <span class="text-xs text-slate-400 font-bold uppercase"><i class="fa-solid fa-diagram-project text-emerald-400 mr-1"></i> Схема:</span>
-              <select id="lineup-formation-select" onchange="changeLineupFormation(this.value)" class="bg-transparent text-emerald-400 font-black text-xs focus:outline-none cursor-pointer">
-                <option value="1-2-1" class="bg-slate-900 text-white">1-2-1 «Ромб» (Классика футзала)</option>
-                <option value="2-2" class="bg-slate-900 text-white">2-2 «Квадрат» (Контратаки)</option>
-                <option value="3-1" class="bg-slate-900 text-white">3-1 «Пирамида» (Опора на столпа)</option>
-                <option value="5-0" class="bg-slate-900 text-white">5 полевых (Power Play / Гонила)</option>
-              </select>
-            </div>
-
-            <!-- Кнопка экспорта в PNG -->
-            <button onclick="exportLineupCourt()" class="px-3.5 py-2 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-slate-950 text-xs font-black rounded-xl transition shadow active:scale-95 flex items-center gap-1.5">
-              <i class="fa-solid fa-camera"></i> Скачать расстановку (PNG)
-            </button>
-
-            <!-- Кнопка очистки -->
-            <button onclick="clearLineupCourt()" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition border border-slate-700 hover:text-white" title="Очистить паркет">
-              <i class="fa-solid fa-rotate-left"></i> Сброс
-            </button>
-          </div>
-        </div>
-
-        <!-- Основная сетка: Паркет (слева) + Аналитика и скамейка (справа) -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          
-          <!-- КОЛОНКА 1: Футзальная площадка (Паркет 5х5) -->
-          <div class="lg:col-span-7 flex flex-col items-center">
-            
-            <!-- Контейнер паркета -->
-            <div id="futsal-court-container" class="w-full relative rounded-3xl overflow-hidden border-2 border-emerald-500/40 shadow-2xl select-none" style="aspect-ratio: 4/5; min-height: 540px; background: linear-gradient(180deg, #064e3b 0%, #065f46 40%, #047857 70%, #064e3b 100%);">
-              
-              <!-- Текстура паркетных полос -->
-              <div class="absolute inset-0 opacity-15 pointer-events-none" style="background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.06) 40px, transparent 40px, transparent 80px);"></div>
-              
-              <!-- Линии разметки площадки (белые четкие линии) -->
-              <!-- Внешняя граница -->
-              <div class="absolute inset-4 border-2 border-white/70 pointer-events-none rounded-lg"></div>
-
-              <!-- Центральная линия -->
-              <div class="absolute left-4 right-4 top-1/2 -translate-y-1/2 border-b-2 border-white/70 pointer-events-none"></div>
-
-              <!-- Центральный круг -->
-              <div class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 rounded-full border-2 border-white/70 pointer-events-none"></div>
-              <div class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white/90 pointer-events-none"></div>
-
-              <!-- Вратарская дуга (6 метров) - Внизу (Свои ворота) -->
-              <div class="absolute left-1/2 bottom-4 -translate-x-1/2 w-64 h-32 border-t-2 border-l-2 border-r-2 border-white/70 rounded-t-full pointer-events-none"></div>
-              <!-- 6м отметка пенальти внизу -->
-              <div class="absolute left-1/2 bottom-28 -translate-x-1/2 w-2 h-2 rounded-full bg-white/90 pointer-events-none"></div>
-              <!-- 10м отметка дабл-пенальти внизу -->
-              <div class="absolute left-1/2 bottom-40 -translate-x-1/2 w-3 h-1 bg-white/90 pointer-events-none"></div>
-
-              <!-- Вратарская дуга (6 метров) - Вверху (Чужие ворота) -->
-              <div class="absolute left-1/2 top-4 -translate-x-1/2 w-64 h-32 border-b-2 border-l-2 border-r-2 border-white/70 rounded-b-full pointer-events-none"></div>
-              <!-- 6м отметка вверху -->
-              <div class="absolute left-1/2 top-28 -translate-x-1/2 w-2 h-2 rounded-full bg-white/90 pointer-events-none"></div>
-
-              <!-- Угловые дуги -->
-              <div class="absolute left-4 top-4 w-6 h-6 border-b border-r border-white/70 rounded-br-full pointer-events-none"></div>
-              <div class="absolute right-4 top-4 w-6 h-6 border-b border-l border-white/70 rounded-bl-full pointer-events-none"></div>
-              <div class="absolute left-4 bottom-4 w-6 h-6 border-t border-r border-white/70 rounded-tr-full pointer-events-none"></div>
-              <div class="absolute right-4 bottom-4 w-6 h-6 border-t border-l border-white/70 rounded-tl-full pointer-events-none"></div>
-
-              <!-- Ворота сетка внизу -->
-              <div class="absolute left-1/2 bottom-0 -translate-x-1/2 w-36 h-3 bg-white/20 border-t-2 border-x-2 border-white/80 pointer-events-none"></div>
-              <!-- Ворота сетка вверху -->
-              <div class="absolute left-1/2 top-0 -translate-x-1/2 w-36 h-3 bg-white/20 border-b-2 border-x-2 border-white/80 pointer-events-none"></div>
-
-              <!-- Контейнер для 5 интерактивных слотов игроков -->
-              <div id="court-players-layer" class="absolute inset-0">
-                <!-- Сюда динамически рендерятся 5 слотов по координатам схемы -->
-              </div>
-
-            </div>
-
-            <div class="mt-3 text-[11px] text-slate-400 flex items-center justify-between w-full px-2">
-              <span><i class="fa-solid fa-arrows-up-down text-emerald-400 mr-1"></i> Атака направлена вверх</span>
-              <span><i class="fa-solid fa-hand-pointer text-amber-400 mr-1"></i> Наведите на игрока для карточки статы</span>
-            </div>
-          </div>
-
-          <!-- КОЛОНКА 2: Аналитика пятёрки + Скамейка избранных игроков -->
-          <div class="lg:col-span-5 flex flex-col gap-5">
-            
-            <!-- Сводная аналитика состава -->
-            <div class="bg-slate-950 p-5 rounded-2xl border border-slate-800 shadow">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="text-xs font-black text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <i class="fa-solid fa-chart-column"></i> Мощь стартовой пятёрки
-                </h3>
-                <span id="lineup-squad-balance" class="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  Сбалансированная
-                </span>
-              </div>
-
-              <div class="grid grid-cols-3 gap-2 text-center mb-3">
-                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
-                  <div class="text-[10px] uppercase font-bold text-slate-400">Командный OVR</div>
-                  <div id="lineup-avg-ovr" class="text-xl font-black text-amber-400">--</div>
-                </div>
-                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
-                  <div class="text-[10px] uppercase font-bold text-slate-400">Всего голов</div>
-                  <div id="lineup-total-goals" class="text-xl font-black text-white">0</div>
-                </div>
-                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
-                  <div class="text-[10px] uppercase font-bold text-slate-400">Опыт (Матчи)</div>
-                  <div id="lineup-total-matches" class="text-xl font-black text-sky-400">0</div>
-                </div>
-              </div>
-
-              <div id="lineup-coach-verdict" class="text-xs text-slate-300 leading-relaxed italic bg-slate-900/50 p-3 rounded-xl border border-slate-800/80">
-                Заполните позиции на паркете игроками из избранного, чтобы получить тактический разбор.
-              </div>
-            </div>
-
-            <!-- Скамейка игроков (из Избранного SQLite) -->
-            <div class="bg-slate-950 p-5 rounded-2xl border border-slate-800 shadow flex flex-col">
-              <div class="flex items-center justify-between mb-3">
-                <div class="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <i class="fa-solid fa-chair text-amber-400"></i> Скамейка (Избранное)
-                </div>
-                <span id="bench-count" class="text-xs text-slate-400">0 игроков</span>
-              </div>
-
-              <!-- Фильтр позиций на скамейке -->
-              <div class="flex flex-wrap gap-1 mb-3 text-[11px] font-bold" id="bench-filter-buttons">
-                <button onclick="filterBench('ALL')" class="bench-filter-btn px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950" data-pos="ALL">Все</button>
-                <button onclick="filterBench('GK')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="GK">GK</button>
-                <button onclick="filterBench('FIX')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="FIX">FIX</button>
-                <button onclick="filterBench('ALA')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="ALA">ALA</button>
-                <button onclick="filterBench('PIV')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="PIV">PIV</button>
-              </div>
-
-              <!-- Список игроков скамейки -->
-              <div id="bench-players-list" class="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                <!-- Динамические игроки из favorites -->
-              </div>
-            </div>
-
-          </div>
-
-        </div>
-
-      </div>
-    </div>
-
-    <div id="tab-head-to-head" class="tab-content hidden">
-      <div class="bg-slate-900/80 border border-slate-800 p-6 sm:p-8 rounded-3xl mb-8 shadow-2xl relative overflow-hidden">
-        
-        <!-- Верхний декоративный градиент арены -->
-        <div class="absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-48 bg-gradient-to-b from-amber-500/20 via-rose-500/10 to-transparent blur-3xl pointer-events-none"></div>
-
-        <!-- Шапка арены -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-6 border-b border-slate-800/80 relative z-10">
-          <div>
-            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-black uppercase tracking-wider mb-2">
-              <i class="fa-solid fa-fire text-amber-400 animate-pulse"></i> Футзальные батлы Екатеринбурга
-            </div>
-            <h2 class="text-2xl sm:text-3xl font-black text-white flex items-center gap-3">
-              ⚔️ Бои на паркете: 1 на 1 и 5 на 5
-            </h2>
-            <p class="text-xs sm:text-sm text-slate-400 mt-1">
-              Выберите формат битвы: одиночный уличный поединок 1х1 (Панна-дуэль) или полноценный командный матч двух пятёрок 5х5!
-            </p>
-          </div>
-
-          <!-- Кнопки управления -->
-          <div class="flex items-center gap-2">
-            <button onclick="swapDuelPlayers()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition flex items-center gap-1.5" title="Поменять местами стороны">
-              <i class="fa-solid fa-arrow-right-arrow-left text-amber-400"></i> Поменять стороны
-            </button>
-            <button onclick="resetDuelArena()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition flex items-center gap-1.5" title="Сбросить">
-              <i class="fa-solid fa-rotate-right text-cyan-400"></i> Сброс
-            </button>
-          </div>
-        </div>
-
-        <!-- ============================================================== -->
-        <!-- ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМА БОЯ (1х1 vs 5х5)                           -->
-        <!-- ============================================================== -->
-        <div class="flex items-center p-1.5 bg-slate-950/90 rounded-2xl border border-slate-800 mb-8 max-w-xl mx-auto relative z-10 shadow-lg">
-          <button id="battle-mode-btn-solo" onclick="switchBattleMode('solo')" class="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-lg shadow-amber-500/20">
-            <i class="fa-solid fa-user-ninja"></i> 1 на 1: Король коробки (Панна)
-          </button>
-          <button id="battle-mode-btn-team" onclick="switchBattleMode('team')" class="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 text-slate-400 hover:text-white">
-            <i class="fa-solid fa-people-group"></i> 5 на 5: Матч пятёрок
-          </button>
-        </div>
-
-        <!-- ############################################################## -->
-        <!-- РЕЖИМ 1: ОДИНОЧНАЯ ДУЭЛЬ 1 НА 1 (КОРОЛЬ КОРОБКИ / PANNA)       -->
-        <!-- ############################################################## -->
-        <div id="battle-mode-solo-section" class="relative z-10">
-
-          <!-- РИНГ / ЗОНА ВЫБОРА БОЙЦОВ 1х1 -->
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-stretch pt-4">
-            
-            <!-- БОЕЦ #1 (Левый золотой угол) -->
-            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-amber-500/40 relative shadow-xl flex flex-col justify-between">
-              
-              <!-- Верхняя плашка бойца 1 -->
-              <div class="flex items-center justify-between pb-3 mb-3 border-b border-amber-500/20">
-                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
-                  🟡 Дуэлянт #1 (Золотой угол)
-                </div>
-                <span class="text-[10px] font-bold text-amber-400 uppercase tracking-widest">Угол 1</span>
-              </div>
-
-              <!-- Селекторы бойца 1 -->
-              <div class="space-y-3 min-w-0">
-                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <button onclick="loadCardPlayerToDuel(1)" class="w-full min-w-0 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition flex items-center justify-center gap-1 truncate" title="Взять с текущей карточки">
-                      <i class="fa-solid fa-bolt shrink-0"></i> <span class="truncate">С карточки</span>
-                    </button>
-                  </div>
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <select id="h2h-fav-select-1" onchange="loadFavToDuel(1, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-amber-400">
-                      <option value="">Из избранного...</option>
-                    </select>
-                  </div>
-                </div>
-
-                <!-- Поиск игрока 1 -->
-                <div class="relative">
-                  <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
-                  <input id="h2h-search-input-1" type="text" placeholder="Поиск дуэлянта 1 по ФИО (3 лиги)..." oninput="handleDuelSearch(1, this.value)"
-                    class="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
-                  <button onclick="clearDuelSearch(1)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
-                    <i class="fa-solid fa-xmark"></i>
-                  </button>
-                  <div id="h2h-search-results-1" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
-                </div>
-              </div>
-
-              <!-- Визитка бойца 1 -->
-              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-4">
-                <div class="relative w-20 h-24 rounded-2xl overflow-hidden border-2 border-amber-400/80 bg-slate-950 shrink-0 shadow-lg">
-                  <img id="h2h-p1-img" src="" class="w-full h-full object-cover">
-                  <span id="h2h-p1-pos" class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500 text-slate-950">PIV</span>
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <h4 id="h2h-p1-name" class="text-base font-black text-white truncate">Иван Петров</h4>
-                    <div class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-black shrink-0">
-                      <span id="h2h-p1-ovr">88</span> OVR
-                    </div>
-                  </div>
-                  <p id="h2h-p1-team" class="text-xs text-slate-400 truncate mt-0.5">ЛФК «Зенит» Мини</p>
-                  
-                  <div class="grid grid-cols-4 gap-1.5 mt-3 text-center text-[10px]">
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">М</span>
-                      <span id="h2h-p1-matches" class="font-bold text-white">14</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">Г</span>
-                      <span id="h2h-p1-goals" class="font-bold text-amber-400">22</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">П</span>
-                      <span id="h2h-p1-assists" class="font-bold text-sky-400">9</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">ЖК</span>
-                      <span id="h2h-p1-yc" class="font-bold text-yellow-400">3</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-            <!-- ЦЕНТР: VS & КНОПКА ПАННА-ДУЭЛИ 1х1 -->
-            <div class="lg:col-span-2 min-w-0 flex flex-col items-center justify-center gap-3 py-3 lg:py-0 px-1">
-              <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-cyan-500/20 border-2 border-rose-500/40 flex items-center justify-center text-lg font-black text-white shadow-xl shrink-0">
-                ⚔️
-              </div>
-              
-              <button onclick="startSoloPannaFight()" id="solo-fight-btn" class="w-full py-3 px-2 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-cyan-500 hover:from-amber-400 hover:to-cyan-400 text-slate-950 font-black text-xs uppercase tracking-wider transition-all transform hover:scale-105 shadow-lg shadow-rose-500/25 flex flex-col items-center justify-center gap-0.5 text-center">
-                <span class="flex items-center gap-1 text-[11px]"><i class="fa-solid fa-crown text-amber-950"></i> В КОРОБКУ 1х1!</span>
-                <span class="text-[9px] normal-case opacity-90 font-bold">Панна-дуэль</span>
-              </button>
-              <div class="text-[9px] text-slate-500 font-bold uppercase tracking-widest text-center">Panna 1x1</div>
-            </div>
-
-            <!-- БОЕЦ #2 (Правый циановый угол) -->
-            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-cyan-500/40 relative shadow-xl flex flex-col justify-between">
-              
-              <!-- Верхняя плашка бойца 2 -->
-              <div class="flex items-center justify-between pb-3 mb-3 border-b border-cyan-500/20">
-                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
-                  🔵 Дуэлянт #2 (Циановый угол)
-                </div>
-                <span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">Угол 2</span>
-              </div>
-
-              <!-- Селекторы бойца 2 -->
-              <div class="space-y-3 min-w-0">
-                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <select id="h2h-presets-select-2" onchange="loadPresetToDuel(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs font-bold text-cyan-300 focus:outline-none">
-                      <option value="">Пресеты...</option>
-                      <option value="ala">Воронин А. (11г+18п)</option>
-                      <option value="fixo">Сергей «Танк» (8ЖК)</option>
-                      <option value="goleiro">Смирнов М. (Вратарь)</option>
-                    </select>
-                  </div>
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <select id="h2h-fav-select-2" onchange="loadFavToDuel(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-cyan-400">
-                      <option value="">Из избранного...</option>
-                    </select>
-                  </div>
-                </div>
-
-                <!-- Поиск игрока 2 -->
-                <div class="relative">
-                  <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
-                  <input id="h2h-search-input-2" type="text" placeholder="Поиск дуэлянта 2 по ФИО (3 лиги)..." oninput="handleDuelSearch(2, this.value)"
-                    class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
-                  <button onclick="clearDuelSearch(2)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
-                    <i class="fa-solid fa-xmark"></i>
-                  </button>
-                  <div id="h2h-search-results-2" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
-                </div>
-              </div>
-
-              <!-- Визитка бойца 2 -->
-              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-4">
-                <div class="relative w-20 h-24 rounded-2xl overflow-hidden border-2 border-cyan-400/80 bg-slate-950 shrink-0 shadow-lg">
-                  <img id="h2h-p2-img" src="" class="w-full h-full object-cover">
-                  <span id="h2h-p2-pos" class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-cyan-500 text-slate-950">ALA</span>
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center justify-between gap-2">
-                    <h4 id="h2h-p2-name" class="text-base font-black text-white truncate">Артем Воронин</h4>
-                    <div class="px-2.5 py-1 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-black shrink-0">
-                      <span id="h2h-p2-ovr">85</span> OVR
-                    </div>
-                  </div>
-                  <p id="h2h-p2-team" class="text-xs text-slate-400 truncate mt-0.5">Спартак 5х5</p>
-                  
-                  <div class="grid grid-cols-4 gap-1.5 mt-3 text-center text-[10px]">
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">М</span>
-                      <span id="h2h-p2-matches" class="font-bold text-white">13</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">Г</span>
-                      <span id="h2h-p2-goals" class="font-bold text-amber-400">11</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">П</span>
-                      <span id="h2h-p2-assists" class="font-bold text-sky-400">18</span>
-                    </div>
-                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
-                      <span class="text-slate-500 block">ЖК</span>
-                      <span id="h2h-p2-yc" class="font-bold text-yellow-400">1</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-          </div>
-
-          <!-- ИНТЕРАКТИВНОЕ ОКНО ПАННА-ДУЭЛИ 1х1 -->
-          <div id="duel-battle-arena" class="mt-8 bg-slate-950/90 border-2 border-rose-500/40 rounded-3xl p-6 relative overflow-hidden hidden shadow-2xl">
-            <div class="flex flex-col sm:flex-row items-center justify-between pb-4 border-b border-slate-800 gap-4">
-              <div class="flex items-center gap-3">
-                <span class="w-3 h-3 rounded-full bg-rose-500 animate-ping"></span>
-                <h3 class="text-lg font-black text-white flex items-center gap-2">
-                  👑 ПРЯМОЙ ЭФИР: <span id="duel-live-title" class="text-amber-400">Панна-битва за звание Короля коробки</span>
-                </h3>
-              </div>
-              
-              <!-- Табло очков 1х1 -->
-              <div class="flex items-center gap-3 bg-slate-900 px-5 py-2 rounded-2xl border border-slate-700">
-                <span id="duel-score-p1-name" class="text-xs font-black text-amber-400">Боец 1</span>
-                <span class="text-2xl font-black text-white tracking-widest"><span id="duel-score-p1" class="text-amber-400">0</span> : <span id="duel-score-p2" class="text-cyan-400">0</span></span>
-                <span id="duel-score-p2-name" class="text-xs font-black text-cyan-400">Боец 2</span>
-              </div>
-            </div>
-
-            <!-- Лента раундов панна-дуэли -->
-            <div id="duel-rounds-container" class="mt-6 space-y-3"></div>
-
-            <!-- Церемония Короля коробки -->
-            <div id="duel-winner-ceremony" class="mt-6 p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-700 text-center hidden"></div>
-          </div>
-
-          <!-- СРАВНИТЕЛЬНЫЕ ПОЛОСЫ ХАРАКТЕРИСТИК (H2H STAT BARS) -->
-          <div class="mt-8 bg-slate-950/60 p-6 rounded-3xl border border-slate-800">
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="text-base font-black text-white flex items-center gap-2">
-                <i class="fa-solid fa-chart-simple text-amber-400"></i> Сравнение 6 характеристик 5х5
-              </h3>
-              <span class="text-xs text-slate-500">Золотой = Боец 1 · Циановый = Боец 2</span>
-            </div>
-
-            <div class="space-y-3.5" id="h2h-bars-container"></div>
-
-            <div class="mt-6 p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-800 text-center">
-              <div class="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">СКАУТСКИЙ ВЕРДИКТ</div>
-              <div id="h2h-verdict" class="text-sm font-black text-white"></div>
-            </div>
-          </div>
-
-        </div>
-
-        <!-- ############################################################## -->
-        <!-- РЕЖИМ 2: КОМАНДНАЯ БИТВА 5 НА 5 (МАТЧ ДВУХ ПЯТЁРОК)             -->
-        <!-- ############################################################## -->
-        <div id="battle-mode-team-section" class="relative z-10 hidden">
-          
-          <!-- ЗОНА ВЫБОРА КОМАНД / ПЯТЁРОК -->
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-stretch pt-4">
-            
-            <!-- КОМАНДА #1 (Золотые - Хозяева паркета) -->
-            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-amber-500/40 relative shadow-xl flex flex-col justify-between">
-              
-              <!-- Верхняя плашка команды 1 -->
-              <div class="flex items-center justify-between pb-3 mb-3 border-b border-amber-500/20">
-                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
-                  🟡 Команда #1 (Хозяева)
-                </div>
-                <span class="text-[10px] font-bold text-amber-400 uppercase tracking-widest">Хозяева</span>
-              </div>
-
-              <div class="space-y-3 min-w-0">
-                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <button onclick="loadMyLineupToTeamBattle(1)" class="w-full min-w-0 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition flex items-center justify-center gap-1 truncate" title="Загрузить мою пятёрку из вкладки 5х5">
-                      <i class="fa-solid fa-people-group shrink-0"></i> <span class="truncate">Моя пятёрка</span>
-                    </button>
-                  </div>
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <select id="team-preset-select-1" onchange="loadPresetTeamToBattle(1, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-amber-400">
-                      <option value="">Команды...</option>
-                      <option value="zenit">ЛФК «Зенит»</option>
-                      <option value="polynom">Полином</option>
-                      <option value="solyanka">Солянка 5х5</option>
-                    </select>
-                  </div>
-                </div>
-
-                <!-- Поиск команды 1 по 3 лигам -->
-                <div class="relative">
-                  <i class="fa-solid fa-shield-halved absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
-                  <input id="team-search-input-1" type="text" placeholder="Поиск команды 1 по 3 лигам..." oninput="handleTeamBattleSearch(1, this.value)"
-                    class="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
-                  <button onclick="clearTeamBattleSearch(1)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
-                    <i class="fa-solid fa-xmark"></i>
-                  </button>
-                  <div id="team-search-results-1" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
-                </div>
-              </div>
-
-              <!-- Визитка команды 1 -->
-              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800">
-                <div class="flex items-center justify-between gap-3 mb-3">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    <div id="team-1-badge" class="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-xl shrink-0">⚽</div>
-                    <div class="min-w-0">
-                      <h4 id="team-1-name" class="text-base font-black text-white truncate">ЛФК «Зенит» Мини</h4>
-                      <div id="team-1-league" class="text-[10px] text-amber-400">Лига 5х5 (Екатеринбург)</div>
-                    </div>
-                  </div>
-                  <div class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-black shrink-0">
-                    <span id="team-1-ovr">86</span> OVR
-                  </div>
-                </div>
-
-                <!-- Пятёрка игроков на поле -->
-                <div id="team-1-roster-preview" class="grid grid-cols-5 gap-1.5 text-center mt-2">
-                  <!-- Генерируется через JS -->
-                </div>
-
-                <!-- Сила линий -->
-                <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800/80 text-[10px] text-center">
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Атака</span>
-                    <span id="team-1-att-rating" class="font-black text-amber-400">89</span>
-                  </div>
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Оборона</span>
-                    <span id="team-1-def-rating" class="font-black text-emerald-400">82</span>
-                  </div>
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Вратарь</span>
-                    <span id="team-1-gk-rating" class="font-black text-sky-400">85</span>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-            <!-- ЦЕНТР: VS & КНОПКА СТАРТА МАТЧА 5х5 -->
-            <div class="lg:col-span-2 min-w-0 flex flex-col items-center justify-center gap-3 py-3 lg:py-0 px-1">
-              <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-cyan-500/20 border-2 border-emerald-500/40 flex items-center justify-center text-lg font-black text-white shadow-xl shrink-0">
-                ⚽
-              </div>
-              
-              <button onclick="startTeam5x5Match()" id="team-fight-btn" class="w-full py-3 px-2 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs uppercase tracking-wider transition-all transform hover:scale-105 shadow-lg shadow-emerald-500/25 flex flex-col items-center justify-center gap-0.5 text-center">
-                <span class="flex items-center gap-1 text-[11px]"><i class="fa-solid fa-play text-slate-950"></i> МАТЧ 5 НА 5!</span>
-                <span class="text-[9px] normal-case opacity-90 font-bold">2 тайма по 25 мин</span>
-              </button>
-              <div class="text-[9px] text-slate-500 font-bold uppercase tracking-widest text-center">Futsal 5x5</div>
-            </div>
-
-            <!-- КОМАНДА #2 (Циановые - Гости паркета) -->
-            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-cyan-500/40 relative shadow-xl flex flex-col justify-between">
-              
-              <!-- Верхняя плашка команды 2 -->
-              <div class="flex items-center justify-between pb-3 mb-3 border-b border-cyan-500/20">
-                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
-                  🔵 Команда #2 (Гости)
-                </div>
-                <span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">Гости</span>
-              </div>
-
-              <div class="space-y-3 min-w-0">
-                <div class="grid grid-cols-1 gap-2 w-full min-w-0">
-                  <div class="min-w-0 w-full overflow-hidden">
-                    <select id="team-preset-select-2" onchange="loadPresetTeamToBattle(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs font-bold text-cyan-300 focus:outline-none">
-                      <option value="">Готовые команды...</option>
-                      <option value="athletic">ФК «Атлетик»</option>
-                      <option value="spartak">Спартак 5х5</option>
-                      <option value="dinamo">Динамо Футзал</option>
-                    </select>
-                  </div>
-                </div>
-
-                <!-- Поиск команды 2 по 3 лигам -->
-                <div class="relative">
-                  <i class="fa-solid fa-shield-halved absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
-                  <input id="team-search-input-2" type="text" placeholder="Поиск команды 2 по 3 лигам..." oninput="handleTeamBattleSearch(2, this.value)"
-                    class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
-                  <button onclick="clearTeamBattleSearch(2)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
-                    <i class="fa-solid fa-xmark"></i>
-                  </button>
-                  <div id="team-search-results-2" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
-                </div>
-              </div>
-
-              <!-- Визитка команды 2 -->
-              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800">
-                <div class="flex items-center justify-between gap-3 mb-3">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    <div id="team-2-badge" class="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-xl shrink-0">🛡️</div>
-                    <div class="min-w-0">
-                      <h4 id="team-2-name" class="text-base font-black text-white truncate">ФК «Атлетик»</h4>
-                      <div id="team-2-league" class="text-[10px] text-cyan-400">Лига Старт (Екатеринбург)</div>
-                    </div>
-                  </div>
-                  <div class="px-2.5 py-1 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-black shrink-0">
-                    <span id="team-2-ovr">84</span> OVR
-                  </div>
-                </div>
-
-                <!-- Пятёрка игроков на поле -->
-                <div id="team-2-roster-preview" class="grid grid-cols-5 gap-1.5 text-center mt-2">
-                  <!-- Генерируется через JS -->
-                </div>
-
-                <!-- Сила линий -->
-                <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800/80 text-[10px] text-center">
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Атака</span>
-                    <span id="team-2-att-rating" class="font-black text-amber-400">83</span>
-                  </div>
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Оборона</span>
-                    <span id="team-2-def-rating" class="font-black text-emerald-400">87</span>
-                  </div>
-                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
-                    <span class="text-slate-500 block">Вратарь</span>
-                    <span id="team-2-gk-rating" class="font-black text-sky-400">83</span>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-          </div>
-
-          <!-- ТАБЛО И ПРЯМАЯ ТРАНСЛЯЦИЯ МАТЧА 5х5 -->
-          <div id="team-match-arena" class="mt-8 bg-slate-950/90 border-2 border-emerald-500/40 rounded-3xl p-6 relative overflow-hidden hidden shadow-2xl">
-            <div class="flex flex-col sm:flex-row items-center justify-between pb-4 border-b border-slate-800 gap-4">
-              <div class="flex items-center gap-3">
-                <span class="w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
-                <h3 class="text-lg font-black text-white flex items-center gap-2">
-                  ⏱️ ПРЯМОЙ ЭФИР МАТЧА 5х5: <span id="team-match-minute" class="text-emerald-400">1-й тайм</span>
-                </h3>
-              </div>
-              
-              <!-- Большое табло матча -->
-              <div class="flex items-center gap-4 bg-slate-900 px-6 py-2.5 rounded-2xl border border-slate-700">
-                <span id="match-score-t1-name" class="text-xs sm:text-sm font-black text-amber-400 truncate max-w-[120px]">Команда 1</span>
-                <span class="text-3xl font-black text-white tracking-widest"><span id="match-score-t1" class="text-amber-400">0</span> : <span id="match-score-t2" class="text-cyan-400">0</span></span>
-                <span id="match-score-t2-name" class="text-xs sm:text-sm font-black text-cyan-400 truncate max-w-[120px]">Команда 2</span>
-              </div>
-            </div>
-
-            <!-- Статистика фолов в тайме (накопление до 6 фолов → дабл-пенальти) -->
-            <div class="flex items-center justify-between mt-4 px-4 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-xs font-bold text-slate-400">
-              <div class="flex items-center gap-2">
-                <span>Фолы хозяев:</span>
-                <span id="team-1-fouls" class="text-yellow-400 font-black">0 / 5</span>
-              </div>
-              <div class="text-[11px] text-slate-500 uppercase">6-й фол = 10-метровый дабл-пенальти</div>
-              <div class="flex items-center gap-2">
-                <span>Фолы гостей:</span>
-                <span id="team-2-fouls" class="text-yellow-400 font-black">0 / 5</span>
-              </div>
-            </div>
-
-            <!-- Хроника опасных моментов матча -->
-            <div id="team-match-events-container" class="mt-6 space-y-2.5 max-h-96 overflow-y-auto pr-1"></div>
-
-            <!-- Итоги матча и MVP встречи -->
-            <div id="team-match-summary" class="mt-6 p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-700 text-center hidden"></div>
-          </div>
-
-          <!-- СРАВНЕНИЕ КОМАНДНЫХ РЕЙТИНГОВ -->
-          <div class="mt-8 bg-slate-950/60 p-6 rounded-3xl border border-slate-800">
-            <h3 class="text-base font-black text-white mb-4 flex items-center gap-2">
-              <i class="fa-solid fa-chart-line text-emerald-400"></i> Аналитика противостояния стилей 5х5
-            </h3>
-            <div id="team-bars-container" class="space-y-3.5"></div>
-          </div>
-
-        </div>
-
-      </div>
-    </div>
-
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА 3: ПРЕВЬЮ МАТЧА КОМАНД 5x5         -->
-    <!-- ========================================== -->
-    <div id="tab-teams-preview" class="tab-content hidden">
-      <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
-        <h2 class="text-xl font-black text-white mb-2 flex items-center gap-2">
-          <i class="fa-solid fa-shield-halved text-amber-400"></i> Превью матча: 5×5 Match Center
-        </h2>
-        <p class="text-xs text-slate-400 mb-6">Анализ противостояния стилей: взломает ли лучшая атака плотную оборону соперника?</p>
-
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
-          
-          <!-- Команда 1 -->
-          <div class="bg-slate-950 p-6 rounded-3xl border border-amber-400/20 text-center">
-            <div class="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center text-3xl font-black mx-auto mb-3">
-              ⚡
-            </div>
-            <h3 class="text-lg font-black text-white">ЛФК «Зенит» Мини</h3>
-            <p class="text-xs text-amber-400 font-bold uppercase tracking-wider mb-4">Атакующий стиль (Пивот-система)</p>
-
-            <div class="space-y-2 text-xs font-semibold">
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Забитых за матч:</span>
-                <span class="text-white font-bold">5.4 гола</span>
-              </div>
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Пропущенных за матч:</span>
-                <span class="text-white font-bold">3.2 гола</span>
-              </div>
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Фолов за тайм:</span>
-                <span class="text-yellow-400 font-bold">3.8 (Низкий риск дабл-пенальти)</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Счётчик / Прогноз VS -->
-          <div class="text-center p-4">
-            <div class="text-3xl font-black text-amber-400 tracking-widest mb-1">VS</div>
-            <div class="text-xs text-slate-400 font-semibold mb-4">Суббота, 11:30 | Манеж 1</div>
-
-            <div class="bg-slate-950/80 border border-slate-800 p-4 rounded-2xl">
-              <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Прогноз модели:</div>
-              <div class="text-2xl font-black text-emerald-400 mb-1">5 : 3</div>
-              <p class="text-xs text-slate-300">Победа за счет высокой реализации на дальней штанге</p>
-            </div>
-          </div>
-
-          <!-- Команда 2 -->
-          <div class="bg-slate-950 p-6 rounded-3xl border border-cyan-400/20 text-center">
-            <div class="w-16 h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 flex items-center justify-center text-3xl font-black mx-auto mb-3">
-              🛡️
-            </div>
-            <h3 class="text-lg font-black text-white">ФК «Атлетик»</h3>
-            <p class="text-xs text-cyan-400 font-bold uppercase tracking-wider mb-4">Низкий блок («Автобус» и контры)</p>
-
-            <div class="space-y-2 text-xs font-semibold">
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Забитых за матч:</span>
-                <span class="text-white font-bold">2.8 гола</span>
-              </div>
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Пропущенных за матч:</span>
-                <span class="text-white font-bold">2.1 гола</span>
-              </div>
-              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
-                <span class="text-slate-400">Фолов за тайм:</span>
-                <span class="text-red-400 font-bold">5.2 (Опасность 10-метровых!)</span>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-      </div>
-    </div>
-
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА 4: РЕАЛЬНЫЕ ИГРОКИ / ИМПОРТ       -->
-    <!-- ========================================== -->
-    <div id="tab-import-data" class="tab-content hidden">
-
-      <!-- Статус сервера + выбор лиги -->
-      <div class="mb-6 bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-wrap items-center gap-4 justify-between">
-        <div class="flex items-center gap-3">
-          <div id="server-status-dot" class="w-3 h-3 rounded-full bg-slate-600 animate-pulse"></div>
-          <div>
-            <div class="text-sm font-bold text-white">Источник данных</div>
-            <div id="server-status-text" class="text-xs text-slate-400">Проверяем подключение к серверу...</div>
-          </div>
-        </div>
-        <div class="flex flex-wrap gap-3 items-center">
-          <div>
-            <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Лига</label>
-            <select id="source-select" onchange="onSourceChange()" class="bg-slate-950 border border-slate-700 text-sm font-bold text-white rounded-xl px-3 py-2 focus:outline-none focus:border-amber-400">
-              <option value="liga5x5">Лига 5x5 | Екатеринбург</option>
-              <option value="ligastart">Лига Старт</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Сезон</label>
-            <select id="season-select" onchange="onSeasonChange()" class="bg-slate-950 border border-slate-700 text-sm font-bold text-white rounded-xl px-3 py-2 focus:outline-none focus:border-amber-400">
-              <option value="">Текущий</option>
-            </select>
-          </div>
-          <div class="self-end">
-            <button onclick="refreshPlayers()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2">
-              <i class="fa-solid fa-rotate"></i> Обновить
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Список реальных игроков -->
-      <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl">
-        <div class="flex items-center justify-between gap-4 mb-4 flex-wrap">
-          <h2 class="text-lg font-black text-white flex items-center gap-2">
-            <i class="fa-solid fa-users text-amber-400"></i> Реальные игроки лиги
-            <span id="players-count" class="text-sm font-medium text-slate-400 ml-1"></span>
-          </h2>
-          <div class="relative">
-            <i class="fa-solid fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
-            <input id="players-search" type="text" placeholder="Поиск по фамилии..." oninput="filterPlayers()"
-              class="bg-slate-950 border border-slate-700 text-sm text-white rounded-xl pl-8 pr-4 py-2 focus:outline-none focus:border-amber-400 w-56">
-          </div>
-        </div>
-
-        <div id="players-loading" class="hidden text-center py-10 text-slate-400">
-          <i class="fa-solid fa-spinner fa-spin text-2xl text-amber-400 mb-3"></i>
-          <div class="text-sm font-semibold">Загружаем данные с сайта лиги...</div>
-          <div class="text-xs text-slate-500 mt-1">Парсим бомбардиров, это займёт несколько секунд</div>
-        </div>
-
-        <div id="real-players-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[600px] overflow-y-auto pr-1">
-          <div class="text-center text-slate-500 py-10 col-span-2 text-sm">
-            <i class="fa-solid fa-terminal text-amber-400/50 text-3xl mb-3"></i><br>
-            Запустите сервер в терминале:<br>
-            <code class="bg-slate-800 px-2 py-1 rounded text-amber-300 mt-2 inline-block">python server.py</code><br>
-            <span class="text-xs mt-2 inline-block text-slate-600">Затем нажмите «Обновить» выше</span>
-          </div>
-        </div>
-
-        <p class="text-[11px] text-slate-500 mt-4 border-t border-slate-800 pt-3">
-          <i class="fa-solid fa-circle-info text-slate-600 mr-1"></i>
-          Клик по игроку загружает его реальную статистику на карточку. Карточка автоматически рассчитает все футзальные характеристики.
-        </p>
-      </div>
-
-    </div>
-
-    <!-- ========================================== -->
-    <!-- ВКЛАДКА: ИЗБРАННЫЕ ИГРОКИ (SQLITE БАЗА)    -->
-    <!-- ========================================== -->
-    <div id="tab-favorites" class="tab-content hidden">
-      <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
-        <div class="flex items-center justify-between gap-4 mb-6 flex-wrap">
-          <div>
-            <h2 class="text-xl font-black text-white flex items-center gap-2">
-              <i class="fa-solid fa-star text-amber-400"></i> Избранные игроки (База SQLite)
-            </h2>
-            <p class="text-xs text-slate-400">Игроки, сохраненные в локальную базу данных futsal_scout.db</p>
-          </div>
-          <button onclick="loadFavoritesList()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-2">
-            <i class="fa-solid fa-rotate"></i> Обновить список
-          </button>
-        </div>
-
-        <div id="favorites-list-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          <!-- Динамические карточки избранных -->
-        </div>
-      </div>
-    </div>
-
-  </main>
-
-  <script src="/app.js?v=2"></script>
-</body>
-</html>
+<!DOCTYPE html>
+
+<html lang="ru">
+
+<head>
+
+  <meta charset="UTF-8">
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>Futsal Scout 5x5 | Аналитика и карточки любительского мини-футбола</title>
+
+  
+
+  <!-- Tailwind CSS -->
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Font Awesome -->
+
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+  <!-- Chart.js -->
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <!-- html2canvas for card export -->
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+  <!-- Canvas Confetti -->
+
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+
+
+
+  <link rel="stylesheet" href="/style.css?v=2">
+
+</head>
+
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans selection:bg-amber-500 selection:text-slate-900">
+
+
+
+  <!-- Навигация -->
+
+  <header class="border-b border-slate-800/80 bg-slate-900/60 backdrop-blur sticky top-0 z-50">
+
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+
+      <div class="flex items-center gap-3">
+
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center shadow-lg shadow-amber-500/20 text-slate-950 font-black text-xl">
+
+          5×5
+
+        </div>
+
+        <div>
+
+          <h1 class="text-lg font-black tracking-wider uppercase bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-500 bg-clip-text text-transparent">
+
+            Futsal Scout Hub
+
+          </h1>
+
+          <p class="text-xs text-slate-400 font-medium">Аналитика любительского мини-футбола & FUT Cards</p>
+
+        </div>
+
+      </div>
+
+
+
+      <!-- Вкладки -->
+
+      <nav class="flex items-center gap-1 bg-slate-950/70 p-1.5 rounded-xl border border-slate-800 text-sm font-semibold">
+
+        <button onclick="switchTab('player-card')" id="tab-btn-player-card" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 bg-amber-500 text-slate-950 shadow">
+
+          <i class="fa-solid fa-id-card"></i> Карточка игрока
+
+        </button>
+
+        <button onclick="switchTab('favorites')" id="tab-btn-favorites" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-star text-amber-400"></i> Избранное (<span id="fav-counter">0</span>)
+
+        </button>
+
+        <button onclick="switchTab('teams-search')" id="tab-btn-teams-search" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-shield-halved text-sky-400"></i> Команды (3 лиги)
+
+        </button>
+
+        <button onclick="switchTab('lineup')" id="tab-btn-lineup" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-people-group text-emerald-400"></i> Пятёрка 5х5
+
+        </button>
+
+        <button onclick="switchTab('head-to-head')" id="tab-btn-head-to-head" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-fire text-amber-400"></i> Битвы (1х1 / 5х5)
+
+        </button>
+
+        <button onclick="switchTab('teams-preview')" id="tab-btn-teams-preview" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-shield-halved"></i> Превью матча
+
+        </button>
+
+        <button onclick="switchTab('import-data')" id="tab-btn-import-data" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+
+          <i class="fa-solid fa-cloud-arrow-down"></i> Парсер / Импорт
+
+        </button>
+
+      </nav>
+
+    </div>
+
+  </header>
+
+
+
+  <main class="max-w-7xl mx-auto px-4 py-8">
+
+
+
+    <!-- Универсальный поиск игроков по всем 3 сайтам -->
+
+    <div class="mb-8 bg-gradient-to-r from-slate-900 via-slate-900/90 to-slate-950 border border-slate-800 p-6 rounded-3xl shadow-xl">
+
+      <div class="flex flex-col md:flex-row items-center justify-between gap-4">
+
+        <div class="flex-1 w-full">
+
+          <div class="flex items-center justify-between mb-2">
+
+            <label class="block text-xs font-bold uppercase tracking-wider text-amber-400">
+
+              <i class="fa-solid fa-magnifying-glass mr-1"></i> Поиск игрока по всем 3 лигам (Лига 5х5, Лига Старт, ФФГЭ):
+
+            </label>
+
+            <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
+
+              <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
+
+              <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
+
+              <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ Наградион</span>
+
+            </div>
+
+          </div>
+
+          <div class="relative flex items-center">
+
+            <input id="global-search-input" type="text" placeholder="Введите фамилию (например: Ершов, Борисевич, Бахарев)..." 
+
+                   onkeydown="if(event.key==='Enter') doGlobalSearch()"
+
+                   class="w-full bg-slate-950 border-2 border-slate-700 focus:border-amber-400 text-white rounded-2xl px-5 py-3.5 text-sm font-medium focus:outline-none transition shadow-inner">
+
+            <button onclick="doGlobalSearch()" class="absolute right-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black rounded-xl text-xs transition active:scale-95 shadow">
+
+              <i class="fa-solid fa-magnifying-glass mr-1"></i> Найти во всех лигах
+
+            </button>
+
+          </div>
+
+        </div>
+
+      </div>
+
+      
+
+      <!-- Блок результатов глобального поиска -->
+
+      <div id="global-search-results" class="hidden mt-5 pt-4 border-t border-slate-800">
+
+        <div class="flex items-center justify-between mb-3">
+
+          <span class="text-xs font-bold uppercase tracking-wider text-slate-400" id="search-results-heading">Результаты поиска:</span>
+
+          <button onclick="document.getElementById('global-search-results').classList.add('hidden')" class="text-xs text-slate-500 hover:text-white">Скрыть</button>
+
+        </div>
+
+        <div id="global-search-cards" class="space-y-3">
+
+          <!-- Динамический список найденных игроков -->
+
+        </div>
+
+      </div>
+
+    </div>
+
+
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА 1: КАРТОЧКА ИГРОКА                -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-player-card" class="tab-content block">
+
+      
+
+      <!-- Панель быстрых пресетов -->
+
+      <div class="mb-6 flex flex-wrap items-center justify-between gap-4 bg-slate-900/60 border border-slate-800 p-4 rounded-2xl">
+
+        <div class="flex items-center gap-2 text-sm text-slate-400 font-medium">
+
+          <i class="fa-solid fa-users-viewfinder text-amber-400"></i>
+
+          <span>Быстрый выбор типичных игроков:</span>
+
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+
+          <button onclick="loadPreset('pivot')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
+
+            🎯 Иван (Столп-бомбардир)
+
+          </button>
+
+          <button onclick="loadPreset('ala')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
+
+            ⚡ Артем (Ала / Диспетчер)
+
+          </button>
+
+          <button onclick="loadPreset('fixo')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
+
+            🛡️ Сергей (Фиксо / Костолом)
+
+          </button>
+
+          <button onclick="loadPreset('goleiro')" class="preset-btn px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition">
+
+            🧤 Михаил (Вратарь-гоняла)
+
+          </button>
+
+        </div>
+
+      </div>
+
+
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+
+        
+
+        <!-- Левая колонка: 3D Карточка игрока -->
+
+        <div class="lg:col-span-5 flex flex-col items-center">
+
+          
+
+          <div id="fut-card-container" class="relative group perspective-1000 mb-6">
+
+            <!-- Сама карточка -->
+
+            <div id="fut-card" class="fut-card-body w-[320px] sm:w-[350px] h-[520px] rounded-3xl p-6 relative flex flex-col justify-between overflow-hidden shadow-2xl transition-transform duration-300">
+
+              
+
+              <!-- Голографический блик -->
+
+              <div class="card-glare absolute inset-0 pointer-events-none"></div>
+
+
+
+              <!-- Верхняя часть: Рейтинг, Позиция, Фото/Аватар -->
+
+              <div class="relative z-10 flex justify-between items-start">
+
+                <div>
+
+                  <div id="card-ovr" class="text-5xl font-black tracking-tighter leading-none card-text-gold">88</div>
+
+                  <div id="card-pos" class="text-xl font-extrabold uppercase tracking-wider card-text-gold">PIV</div>
+
+                  <div class="text-[11px] font-bold text-amber-200/70 tracking-widest uppercase mt-0.5" id="card-role-title">Столп</div>
+
+                  
+
+                  <div class="mt-4 flex flex-col gap-1.5">
+
+                    <div id="card-flag" class="text-xl">🇷🇺</div>
+
+                    <div class="text-xs font-bold text-slate-300 truncate max-w-[90px]" id="card-team-short">Локо 5х5</div>
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Фото или Силуэт -->
+
+                <div class="relative flex-1 flex justify-end">
+
+                  <div class="w-36 h-44 rounded-2xl overflow-hidden relative border border-amber-400/30 bg-slate-900/60 flex items-center justify-center shadow-inner group/photo">
+
+                    <img id="card-avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 180' fill='%23d4af37'><rect width='140' height='180' fill='%23111827'/><circle cx='70' cy='55' r='28' fill='%23f59e0b'/><path d='M25 150 C25 105 50 95 70 95 C90 95 115 105 115 150 Z' fill='%23f59e0b'/><circle cx='70' cy='140' r='12' fill='%23111827'/><path d='M70 130 L70 150 M60 140 L80 140' stroke='%23f59e0b' stroke-width='2'/></svg>" alt="Avatar" class="w-full h-full object-cover">
+
+                    <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent pointer-events-none"></div>
+
+                    <!-- Оверлей быстрой смены фото -->
+
+                    <div class="absolute inset-0 bg-slate-950/80 opacity-0 group-hover/photo:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 p-2 text-center cursor-pointer" onclick="document.getElementById('custom-avatar-file').click()">
+
+                      <i class="fa-solid fa-camera text-amber-400 text-lg"></i>
+
+                      <span class="text-[10px] font-bold text-white leading-tight">Сменить фото</span>
+
+                    </div>
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Середина: Имя игрока -->
+
+              <div class="relative z-10 text-center my-1 border-t border-b border-amber-400/30 py-2">
+
+                <h3 id="card-name" class="text-2xl font-black uppercase tracking-wider card-text-gold truncate">
+
+                  ИВАН ПЕТРОВ
+
+                </h3>
+
+                <p id="card-team" class="text-xs font-bold text-amber-200/80 tracking-widest uppercase">
+
+                  ЛФК «ЗЕНИТ» МИНИ
+
+                </p>
+
+              </div>
+
+
+
+              <!-- Характеристики 5x5 -->
+
+              <div class="relative z-10 grid grid-cols-2 gap-x-4 gap-y-1.5 px-3 py-2 bg-slate-950/60 rounded-2xl border border-amber-400/20 backdrop-blur-sm">
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-fin" class="text-xl font-black card-text-gold">91</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">FIN <span class="text-[9px] font-normal text-slate-400">(Голы)</span></span>
+
+                </div>
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-vis" class="text-xl font-black card-text-gold">79</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">VIS <span class="text-[9px] font-normal text-slate-400">(Плеймейкер)</span></span>
+
+                </div>
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-imp" class="text-xl font-black card-text-gold">94</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">IMP <span class="text-[9px] font-normal text-slate-400">(Влияние)</span></span>
+
+                </div>
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-disc" class="text-xl font-black card-text-gold">65</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">DISC <span class="text-[9px] font-normal text-slate-400">(Фолы)</span></span>
+
+                </div>
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-att" class="text-xl font-black card-text-gold">98</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">EXP <span class="text-[9px] font-normal text-slate-400">(Опыт)</span></span>
+
+                </div>
+
+                <div class="flex items-center justify-between">
+
+                  <span id="stat-clutch" class="text-xl font-black card-text-gold">87</span>
+
+                  <span class="text-xs font-extrabold text-amber-200/90 tracking-wider">THR <span class="text-[9px] font-normal text-slate-400">(Угроза)</span></span>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Бейджи футзала -->
+
+              <div class="relative z-10 flex items-center justify-center gap-1.5 flex-wrap pt-2" id="card-badges-container">
+
+                <!-- Значки динамически добавятся сюда -->
+
+              </div>
+
+
+
+            </div>
+
+          </div>
+
+
+
+          <!-- Блок управления фото игрока -->
+
+          <div class="w-[320px] sm:w-[350px] mb-3 bg-slate-900/80 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2 shadow">
+
+            <input type="file" id="custom-avatar-file" accept="image/*" class="hidden" onchange="handleAvatarFileUpload(event)">
+
+            <button onclick="document.getElementById('custom-avatar-file').click()" class="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-slate-700">
+
+              <i class="fa-solid fa-image text-amber-400"></i> Загрузить фото
+
+            </button>
+
+            <button onclick="pasteAvatarFromClipboard()" class="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-slate-700" title="Вставить из буфера обмена (Ctrl+V)">
+
+              <i class="fa-solid fa-paste text-sky-400"></i> Вставить из буфера
+
+            </button>
+
+          </div>
+
+
+
+          <!-- Кнопка скачать карточку -->
+
+          <button onclick="exportCard()" class="w-[320px] sm:w-[350px] py-3 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black flex items-center justify-center gap-3 shadow-lg shadow-amber-500/20 active:scale-95 transition">
+
+            <i class="fa-solid fa-download"></i> Скачать карточку в PNG
+
+          </button>
+
+
+
+          <!-- Кнопка сохранить в избранное (SQLite) -->
+
+          <button onclick="saveCurrentToFavorites()" class="w-[320px] sm:w-[350px] py-3 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 border border-amber-500/30 font-black flex items-center justify-center gap-2 mt-3 transition active:scale-95 shadow">
+
+            <i class="fa-solid fa-star"></i> Сохранить в избранное (База данных)
+
+          </button>
+
+        </div>
+
+
+
+        <!-- Правая колонка: Форма ввода статы + Радар + Отчет -->
+
+        <div class="lg:col-span-7 flex flex-col gap-6">
+
+
+
+          <!-- Переключатель источника данных игрока (Все сайты vs Лига 5х5 vs Лига Старт) -->
+
+          <div id="card-source-selector" class="hidden bg-slate-900/90 border border-amber-500/30 p-4 rounded-3xl shadow-lg">
+
+            <div class="flex items-center justify-between mb-2.5">
+
+              <div class="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
+
+                <i class="fa-solid fa-layer-group"></i> Выбор источника статистики:
+
+              </div>
+
+              <span id="active-source-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
+
+                Все лиги суммарно
+
+              </span>
+
+            </div>
+
+            <div class="flex flex-wrap gap-2" id="source-toggle-buttons">
+
+              <!-- Динамические кнопки -->
+
+            </div>
+
+          </div>
+
+
+
+          <!-- Переключатель команд игрока (Все команды vs Уралхиммаш vs Спортмастер) -->
+
+          <div id="card-team-selector" class="hidden bg-slate-900/90 border border-amber-500/30 p-4 rounded-3xl shadow-lg">
+
+            <div class="flex items-center justify-between mb-2.5">
+
+              <div class="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
+
+                <i class="fa-solid fa-shirt"></i> Выбор команды игрока:
+
+              </div>
+
+              <span id="active-team-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40">
+
+                Все команды суммарно
+
+              </span>
+
+            </div>
+
+            <div class="flex flex-wrap gap-2" id="team-toggle-buttons">
+
+              <!-- Динамические кнопки команд -->
+
+            </div>
+
+          </div>
+
+
+
+          <!-- Редактор статы игрока -->
+
+          <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
+
+            <h2 class="text-lg font-black text-white mb-4 flex items-center gap-2">
+
+              <i class="fa-solid fa-sliders text-amber-400"></i> Реальные показатели из протокола
+
+            </h2>
+
+
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+
+              <div>
+
+                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Имя и Фамилия</label>
+
+                <input id="input-name" type="text" value="Иван Петров" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
+
+              </div>
+
+
+
+              <div>
+
+                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Команда</label>
+
+                <input id="input-team" type="text" value="ЛФК «Зенит» Мини" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
+
+              </div>
+
+
+
+              <div>
+
+                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Футзальное амплуа</label>
+
+                <select id="input-pos" onchange="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
+
+                  <option value="PIV">Столп (Пивот) — Наконечник</option>
+
+                  <option value="ALA">Бровка / Универсал (Ала)</option>
+
+                  <option value="FIX">Защитник / Столб (Фиксо)</option>
+
+                  <option value="GK">Вратарь (Голкипер)</option>
+
+                </select>
+
+              </div>
+
+
+
+              <div>
+
+                <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Ссылка на фото (URL)</label>
+
+                <input id="input-avatar" type="text" value="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 180' fill='%23d4af37'><rect width='140' height='180' fill='%23111827'/><circle cx='70' cy='55' r='28' fill='%23f59e0b'/><path d='M25 150 C25 105 50 95 70 95 C90 95 115 105 115 150 Z' fill='%23f59e0b'/><circle cx='70' cy='140' r='12' fill='%23111827'/><path d='M70 130 L70 150 M60 140 L80 140' stroke='%23f59e0b' stroke-width='2'/></svg>" oninput="recalcCard()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 font-medium text-white focus:border-amber-400 focus:outline-none">
+
+              </div>
+
+            </div>
+
+
+
+            <!-- Ползунки статистики -->
+
+            <div class="mt-6 pt-6 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs font-bold">
+
+              
+
+              <!-- Матчи -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>Матчи (игрока / команды):</span>
+
+                  <span id="val-matches" class="text-white font-bold">14 / 14</span>
+
+                </div>
+
+                <div class="flex gap-2">
+
+                  <input id="input-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+                  <input id="input-team-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" title="Всего туров команды" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-slate-300">
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Голы -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>Голы:</span>
+
+                  <span id="val-goals" class="text-amber-400 font-bold">22</span>
+
+                </div>
+
+                <input id="input-goals" type="number" min="0" max="100" value="22" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+              </div>
+
+
+
+              <!-- Передачи -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>Ассисты:</span>
+
+                  <span id="val-assists" class="text-amber-400 font-bold">9</span>
+
+                </div>
+
+                <input id="input-assists" type="number" min="0" max="100" value="9" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+              </div>
+
+
+
+              <!-- Желтые карточки -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>Желтые (ЖК):</span>
+
+                  <span id="val-yc" class="text-yellow-400 font-bold">3</span>
+
+                </div>
+
+                <input id="input-yc" type="number" min="0" max="20" value="3" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+              </div>
+
+
+
+              <!-- Красные карточки -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>Красные (КК):</span>
+
+                  <span id="val-rc" class="text-red-400 font-bold">0</span>
+
+                </div>
+
+                <input id="input-rc" type="number" min="0" max="5" value="0" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+              </div>
+
+
+
+              <!-- MVP матчей -->
+
+              <div class="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+
+                <div class="flex justify-between text-slate-400 mb-1">
+
+                  <span>MVP тура / матча:</span>
+
+                  <span id="val-mvp" class="text-emerald-400 font-bold">5</span>
+
+                </div>
+
+                <input id="input-mvp" type="number" min="0" max="20" value="5" oninput="recalcCard()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+
+              </div>
+
+
+
+            </div>
+
+
+
+            <!-- Дополнительные флаги (приколюхи) -->
+
+            <div class="mt-4 pt-4 border-t border-slate-800 flex flex-wrap gap-4 text-xs font-semibold">
+
+              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
+
+                <input type="checkbox" id="flag-morning" checked onchange="recalcCard()" class="rounded accent-amber-500">
+
+                <span>⏰ Играет в утренние слоты (9:00 - 11:00)</span>
+
+              </label>
+
+
+
+              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
+
+                <input type="checkbox" id="flag-fifth" onchange="recalcCard()" class="rounded accent-amber-500">
+
+                <span>👕 Играет 5-го полевого (в манишке)</span>
+
+              </label>
+
+
+
+              <label class="flex items-center gap-2 cursor-pointer bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 hover:border-slate-700">
+
+                <input type="checkbox" id="flag-backpost" checked onchange="recalcCard()" class="rounded accent-amber-500">
+
+                <span>🎯 Король дальней штанги</span>
+
+              </label>
+
+            </div>
+
+
+
+          </div>
+
+
+
+          <!-- Радар навыков + AI-скаут отчет -->
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+            
+
+            <!-- Радар диаграмма -->
+
+            <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-col items-center">
+
+              <h3 class="text-sm font-black text-slate-300 mb-2 uppercase tracking-wider flex items-center gap-2">
+
+                <i class="fa-solid fa-chart-pie text-amber-400"></i> Радар качеств
+
+              </h3>
+
+              <div class="w-full h-56 relative flex items-center justify-center">
+
+                <canvas id="skillsRadar"></canvas>
+
+              </div>
+
+            </div>
+
+
+
+            <!-- Скаутский вердикт -->
+
+            <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-col justify-between">
+
+              <div>
+
+                <h3 class="text-sm font-black text-slate-300 mb-2 uppercase tracking-wider flex items-center gap-2">
+
+                  <i class="fa-solid fa-clipboard-user text-amber-400"></i> Досье скаута
+
+                </h3>
+
+                <div id="scout-summary" class="text-xs leading-relaxed text-slate-300 space-y-2">
+
+                  <!-- Сюда сгенерируется текст -->
+
+                </div>
+
+              </div>
+
+
+
+              <div class="mt-4 pt-3 border-t border-slate-800/80">
+
+                <div class="text-[11px] font-bold text-amber-400 uppercase tracking-wider mb-1">Рекомендация тренеру:</div>
+
+                <div id="coach-tip" class="text-xs text-slate-400 italic">
+
+                  <!-- Совет тренеру -->
+
+                </div>
+
+              </div>
+
+            </div>
+
+
+
+          </div>
+
+
+
+        </div>
+
+
+
+      </div>
+
+
+
+    </div>
+
+
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА 2: ДУЭЛЬ ИГРОКОВ (H2H)             -->
+
+    <!-- ========================================== -->
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА: ПОИСК И СТАТИСТИКА КОМАНД        -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-teams-search" class="tab-content hidden">
+
+      <div class="mb-8 bg-gradient-to-r from-slate-900 via-slate-900/90 to-slate-950 border border-slate-800 p-6 rounded-3xl shadow-xl">
+
+        <div class="flex flex-col md:flex-row items-center justify-between gap-4">
+
+          <div class="flex-1 w-full">
+
+            <div class="flex items-center justify-between mb-2">
+
+              <label class="block text-xs font-bold uppercase tracking-wider text-sky-400">
+
+                <i class="fa-solid fa-shield-halved mr-1"></i> Поиск команды по всем 3 сайтам (Лига 5х5, Лига Старт, ФФГЭ):
+
+              </label>
+
+              <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
+
+                <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
+
+                <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
+
+                <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ</span>
+
+              </div>
+
+            </div>
+
+            <div class="relative flex items-center">
+
+              <input id="teams-search-input" type="text" placeholder="Введите название команды (например: Спортмастер, Рифей, Солянка, Полином)..." 
+
+                     onkeydown="if(event.key==='Enter') doTeamsSearch()"
+
+                     class="w-full bg-slate-950 border-2 border-slate-700 focus:border-sky-400 text-white rounded-2xl px-5 py-3.5 text-sm font-medium focus:outline-none transition shadow-inner">
+
+              <button onclick="doTeamsSearch()" class="absolute right-2 px-5 py-2.5 bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-400 hover:to-sky-500 text-slate-950 font-black rounded-xl text-xs transition active:scale-95 shadow">
+
+                <i class="fa-solid fa-magnifying-glass mr-1"></i> Найти команду
+
+              </button>
+
+            </div>
+
+          </div>
+
+        </div>
+
+
+
+        <div id="teams-search-results" class="hidden mt-6 pt-5 border-t border-slate-800">
+
+          <div class="flex items-center justify-between mb-4">
+
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-400" id="teams-results-heading">Результаты поиска команд:</span>
+
+            <button onclick="document.getElementById('teams-search-results').classList.add('hidden')" class="text-xs text-slate-500 hover:text-white">Скрыть</button>
+
+          </div>
+
+          <div id="teams-search-cards" class="space-y-4">
+
+            <!-- Динамические карточки команд -->
+
+          </div>
+
+        </div>
+
+      </div>
+
+    </div>
+
+
+
+    
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА: СТАРТОВАЯ ПЯТЁРКА (LINEUP 5X5)   -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-lineup" class="tab-content hidden">
+
+      <div class="bg-slate-900/80 border border-slate-800 p-6 rounded-3xl mb-8 shadow-2xl">
+
+        
+
+        <!-- Верхняя панель: Заголовок, выбор тактики, кнопки -->
+
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6 border-b border-slate-800 pb-5">
+
+          <div>
+
+            <h2 class="text-xl font-black text-white flex items-center gap-2.5">
+
+              <i class="fa-solid fa-people-group text-emerald-400"></i> Стартовая пятёрка (Lineup 5x5)
+
+            </h2>
+
+            <p class="text-xs text-slate-400 mt-1">
+
+              Расставьте игроков на паркете из вашей базы избранного. При наведении на игрока открывается его скаут-статистика!
+
+            </p>
+
+          </div>
+
+
+
+          <div class="flex flex-wrap items-center gap-3">
+
+            <!-- Селектор схемы -->
+
+            <div class="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
+
+              <span class="text-xs text-slate-400 font-bold uppercase"><i class="fa-solid fa-diagram-project text-emerald-400 mr-1"></i> Схема:</span>
+
+              <select id="lineup-formation-select" onchange="changeLineupFormation(this.value)" class="bg-transparent text-emerald-400 font-black text-xs focus:outline-none cursor-pointer">
+
+                <option value="1-2-1" class="bg-slate-900 text-white">1-2-1 «Ромб» (Классика футзала)</option>
+
+                <option value="2-2" class="bg-slate-900 text-white">2-2 «Квадрат» (Контратаки)</option>
+
+                <option value="3-1" class="bg-slate-900 text-white">3-1 «Пирамида» (Опора на столпа)</option>
+
+                <option value="5-0" class="bg-slate-900 text-white">5 полевых (Power Play / Гонила)</option>
+
+              </select>
+
+            </div>
+
+
+
+            <!-- Кнопка экспорта в PNG -->
+
+            <button onclick="exportLineupCourt()" class="px-3.5 py-2 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-slate-950 text-xs font-black rounded-xl transition shadow active:scale-95 flex items-center gap-1.5">
+
+              <i class="fa-solid fa-camera"></i> Скачать расстановку (PNG)
+
+            </button>
+
+
+
+            <!-- Кнопка очистки -->
+
+            <button onclick="clearLineupCourt()" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition border border-slate-700 hover:text-white" title="Очистить паркет">
+
+              <i class="fa-solid fa-rotate-left"></i> Сброс
+
+            </button>
+
+          </div>
+
+        </div>
+
+
+
+        <!-- Основная сетка: Паркет (слева) + Аналитика и скамейка (справа) -->
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+          
+
+          <!-- КОЛОНКА 1: Футзальная площадка (Паркет 5х5) -->
+
+          <div class="lg:col-span-7 flex flex-col items-center">
+
+            
+
+            <!-- Контейнер паркета -->
+
+            <div id="futsal-court-container" class="w-full relative rounded-3xl overflow-hidden border-2 border-emerald-500/40 shadow-2xl select-none" style="aspect-ratio: 4/5; min-height: 540px; background: linear-gradient(180deg, #064e3b 0%, #065f46 40%, #047857 70%, #064e3b 100%);">
+
+              
+
+              <!-- Текстура паркетных полос -->
+
+              <div class="absolute inset-0 opacity-15 pointer-events-none" style="background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.06) 40px, transparent 40px, transparent 80px);"></div>
+
+              
+
+              <!-- Линии разметки площадки (белые четкие линии) -->
+
+              <!-- Внешняя граница -->
+
+              <div class="absolute inset-4 border-2 border-white/70 pointer-events-none rounded-lg"></div>
+
+
+
+              <!-- Центральная линия -->
+
+              <div class="absolute left-4 right-4 top-1/2 -translate-y-1/2 border-b-2 border-white/70 pointer-events-none"></div>
+
+
+
+              <!-- Центральный круг -->
+
+              <div class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 rounded-full border-2 border-white/70 pointer-events-none"></div>
+
+              <div class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white/90 pointer-events-none"></div>
+
+
+
+              <!-- Вратарская дуга (6 метров) - Внизу (Свои ворота) -->
+
+              <div class="absolute left-1/2 bottom-4 -translate-x-1/2 w-64 h-32 border-t-2 border-l-2 border-r-2 border-white/70 rounded-t-full pointer-events-none"></div>
+
+              <!-- 6м отметка пенальти внизу -->
+
+              <div class="absolute left-1/2 bottom-28 -translate-x-1/2 w-2 h-2 rounded-full bg-white/90 pointer-events-none"></div>
+
+              <!-- 10м отметка дабл-пенальти внизу -->
+
+              <div class="absolute left-1/2 bottom-40 -translate-x-1/2 w-3 h-1 bg-white/90 pointer-events-none"></div>
+
+
+
+              <!-- Вратарская дуга (6 метров) - Вверху (Чужие ворота) -->
+
+              <div class="absolute left-1/2 top-4 -translate-x-1/2 w-64 h-32 border-b-2 border-l-2 border-r-2 border-white/70 rounded-b-full pointer-events-none"></div>
+
+              <!-- 6м отметка вверху -->
+
+              <div class="absolute left-1/2 top-28 -translate-x-1/2 w-2 h-2 rounded-full bg-white/90 pointer-events-none"></div>
+
+
+
+              <!-- Угловые дуги -->
+
+              <div class="absolute left-4 top-4 w-6 h-6 border-b border-r border-white/70 rounded-br-full pointer-events-none"></div>
+
+              <div class="absolute right-4 top-4 w-6 h-6 border-b border-l border-white/70 rounded-bl-full pointer-events-none"></div>
+
+              <div class="absolute left-4 bottom-4 w-6 h-6 border-t border-r border-white/70 rounded-tr-full pointer-events-none"></div>
+
+              <div class="absolute right-4 bottom-4 w-6 h-6 border-t border-l border-white/70 rounded-tl-full pointer-events-none"></div>
+
+
+
+              <!-- Ворота сетка внизу -->
+
+              <div class="absolute left-1/2 bottom-0 -translate-x-1/2 w-36 h-3 bg-white/20 border-t-2 border-x-2 border-white/80 pointer-events-none"></div>
+
+              <!-- Ворота сетка вверху -->
+
+              <div class="absolute left-1/2 top-0 -translate-x-1/2 w-36 h-3 bg-white/20 border-b-2 border-x-2 border-white/80 pointer-events-none"></div>
+
+
+
+              <!-- Контейнер для 5 интерактивных слотов игроков -->
+
+              <div id="court-players-layer" class="absolute inset-0">
+
+                <!-- Сюда динамически рендерятся 5 слотов по координатам схемы -->
+
+              </div>
+
+
+
+            </div>
+
+
+
+            <div class="mt-3 text-[11px] text-slate-400 flex items-center justify-between w-full px-2">
+
+              <span><i class="fa-solid fa-arrows-up-down text-emerald-400 mr-1"></i> Атака направлена вверх</span>
+
+              <span><i class="fa-solid fa-hand-pointer text-amber-400 mr-1"></i> Наведите на игрока для карточки статы</span>
+
+            </div>
+
+          </div>
+
+
+
+          <!-- КОЛОНКА 2: Аналитика пятёрки + Скамейка избранных игроков -->
+
+          <div class="lg:col-span-5 flex flex-col gap-5">
+
+            
+
+            <!-- Сводная аналитика состава -->
+
+            <div class="bg-slate-950 p-5 rounded-2xl border border-slate-800 shadow">
+
+              <div class="flex items-center justify-between mb-3">
+
+                <h3 class="text-xs font-black text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+
+                  <i class="fa-solid fa-chart-column"></i> Мощь стартовой пятёрки
+
+                </h3>
+
+                <span id="lineup-squad-balance" class="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+
+                  Сбалансированная
+
+                </span>
+
+              </div>
+
+
+
+              <div class="grid grid-cols-3 gap-2 text-center mb-3">
+
+                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
+
+                  <div class="text-[10px] uppercase font-bold text-slate-400">Командный OVR</div>
+
+                  <div id="lineup-avg-ovr" class="text-xl font-black text-amber-400">--</div>
+
+                </div>
+
+                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
+
+                  <div class="text-[10px] uppercase font-bold text-slate-400">Всего голов</div>
+
+                  <div id="lineup-total-goals" class="text-xl font-black text-white">0</div>
+
+                </div>
+
+                <div class="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
+
+                  <div class="text-[10px] uppercase font-bold text-slate-400">Опыт (Матчи)</div>
+
+                  <div id="lineup-total-matches" class="text-xl font-black text-sky-400">0</div>
+
+                </div>
+
+              </div>
+
+
+
+              <div id="lineup-coach-verdict" class="text-xs text-slate-300 leading-relaxed italic bg-slate-900/50 p-3 rounded-xl border border-slate-800/80">
+
+                Заполните позиции на паркете игроками из избранного, чтобы получить тактический разбор.
+
+              </div>
+
+            </div>
+
+
+
+            <!-- Скамейка игроков (из Избранного SQLite) -->
+
+            <div class="bg-slate-950 p-5 rounded-2xl border border-slate-800 shadow flex flex-col">
+
+              <div class="flex items-center justify-between mb-3">
+
+                <div class="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+
+                  <i class="fa-solid fa-chair text-amber-400"></i> Скамейка (Избранное)
+
+                </div>
+
+                <span id="bench-count" class="text-xs text-slate-400">0 игроков</span>
+
+              </div>
+
+
+
+              <!-- Фильтр позиций на скамейке -->
+
+              <div class="flex flex-wrap gap-1 mb-3 text-[11px] font-bold" id="bench-filter-buttons">
+
+                <button onclick="filterBench('ALL')" class="bench-filter-btn px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950" data-pos="ALL">Все</button>
+
+                <button onclick="filterBench('GK')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="GK">GK</button>
+
+                <button onclick="filterBench('FIX')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="FIX">FIX</button>
+
+                <button onclick="filterBench('ALA')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="ALA">ALA</button>
+
+                <button onclick="filterBench('PIV')" class="bench-filter-btn px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400" data-pos="PIV">PIV</button>
+
+              </div>
+
+
+
+              <!-- Список игроков скамейки -->
+
+              <div id="bench-players-list" class="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+
+                <!-- Динамические игроки из favorites -->
+
+              </div>
+
+            </div>
+
+
+
+          </div>
+
+
+
+        </div>
+
+
+
+      </div>
+
+    </div>
+
+
+
+    <div id="tab-head-to-head" class="tab-content hidden">
+
+      <div class="bg-slate-900/80 border border-slate-800 p-6 sm:p-8 rounded-3xl mb-8 shadow-2xl relative overflow-hidden">
+
+        
+
+        <!-- Верхний декоративный градиент арены -->
+
+        <div class="absolute -top-24 left-1/2 -translate-x-1/2 w-96 h-48 bg-gradient-to-b from-amber-500/20 via-rose-500/10 to-transparent blur-3xl pointer-events-none"></div>
+
+
+
+        <!-- Шапка арены -->
+
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-6 border-b border-slate-800/80 relative z-10">
+
+          <div>
+
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-black uppercase tracking-wider mb-2">
+
+              <i class="fa-solid fa-fire text-amber-400 animate-pulse"></i> Футзальные батлы Екатеринбурга
+
+            </div>
+
+            <h2 class="text-2xl sm:text-3xl font-black text-white flex items-center gap-3">
+
+              ⚔️ Бои на паркете: 1 на 1 и 5 на 5
+
+            </h2>
+
+            <p class="text-xs sm:text-sm text-slate-400 mt-1">
+
+              Выберите формат битвы: одиночный уличный поединок 1х1 (Панна-дуэль) или полноценный командный матч двух пятёрок 5х5!
+
+            </p>
+
+          </div>
+
+
+
+          <!-- Кнопки управления -->
+
+          <div class="flex items-center gap-2">
+
+            <button onclick="swapDuelPlayers()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition flex items-center gap-1.5" title="Поменять местами стороны">
+
+              <i class="fa-solid fa-arrow-right-arrow-left text-amber-400"></i> Поменять стороны
+
+            </button>
+
+            <button onclick="resetDuelArena()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition flex items-center gap-1.5" title="Сбросить">
+
+              <i class="fa-solid fa-rotate-right text-cyan-400"></i> Сброс
+
+            </button>
+
+          </div>
+
+        </div>
+
+
+
+        <!-- ============================================================== -->
+
+        <!-- ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМА БОЯ (1х1 vs 5х5)                           -->
+
+        <!-- ============================================================== -->
+
+        <div class="flex items-center p-1.5 bg-slate-950/90 rounded-2xl border border-slate-800 mb-8 max-w-xl mx-auto relative z-10 shadow-lg">
+
+          <button id="battle-mode-btn-solo" onclick="switchBattleMode('solo')" class="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-lg shadow-amber-500/20">
+
+            <i class="fa-solid fa-user-ninja"></i> 1 на 1: Король коробки (Панна)
+
+          </button>
+
+          <button id="battle-mode-btn-team" onclick="switchBattleMode('team')" class="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-2 text-slate-400 hover:text-white">
+
+            <i class="fa-solid fa-people-group"></i> 5 на 5: Матч пятёрок
+
+          </button>
+
+        </div>
+
+
+
+        <!-- ############################################################## -->
+
+        <!-- РЕЖИМ 1: ОДИНОЧНАЯ ДУЭЛЬ 1 НА 1 (КОРОЛЬ КОРОБКИ / PANNA)       -->
+
+        <!-- ############################################################## -->
+
+        <div id="battle-mode-solo-section" class="relative z-10">
+
+
+
+          <!-- РИНГ / ЗОНА ВЫБОРА БОЙЦОВ 1х1 -->
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-stretch pt-4">
+
+            
+
+            <!-- БОЕЦ #1 (Левый золотой угол) -->
+
+            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-amber-500/40 relative shadow-xl flex flex-col justify-between">
+
+              
+
+              <!-- Верхняя плашка бойца 1 -->
+
+              <div class="flex items-center justify-between pb-3 mb-3 border-b border-amber-500/20">
+
+                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
+
+                  🟡 Дуэлянт #1 (Золотой угол)
+
+                </div>
+
+                <span class="text-[10px] font-bold text-amber-400 uppercase tracking-widest">Угол 1</span>
+
+              </div>
+
+
+
+              <!-- Селекторы бойца 1 -->
+
+              <div class="space-y-3 min-w-0">
+
+                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <button onclick="loadCardPlayerToDuel(1)" class="w-full min-w-0 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition flex items-center justify-center gap-1 truncate" title="Взять с текущей карточки">
+
+                      <i class="fa-solid fa-bolt shrink-0"></i> <span class="truncate">С карточки</span>
+
+                    </button>
+
+                  </div>
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <select id="h2h-fav-select-1" onchange="loadFavToDuel(1, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-amber-400">
+
+                      <option value="">Из избранного...</option>
+
+                    </select>
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Поиск игрока 1 -->
+
+                <div class="relative">
+
+                  <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+
+                  <input id="h2h-search-input-1" type="text" placeholder="Поиск дуэлянта 1 по ФИО (3 лиги)..." oninput="handleDuelSearch(1, this.value)"
+
+                    class="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
+
+                  <button onclick="clearDuelSearch(1)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
+
+                    <i class="fa-solid fa-xmark"></i>
+
+                  </button>
+
+                  <div id="h2h-search-results-1" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Визитка бойца 1 -->
+
+              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-4">
+
+                <div class="relative w-20 h-24 rounded-2xl overflow-hidden border-2 border-amber-400/80 bg-slate-950 shrink-0 shadow-lg">
+
+                  <img id="h2h-p1-img" src="" class="w-full h-full object-cover">
+
+                  <span id="h2h-p1-pos" class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500 text-slate-950">PIV</span>
+
+                </div>
+
+                <div class="min-w-0 flex-1">
+
+                  <div class="flex items-center justify-between gap-2">
+
+                    <h4 id="h2h-p1-name" class="text-base font-black text-white truncate">Иван Петров</h4>
+
+                    <div class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-black shrink-0">
+
+                      <span id="h2h-p1-ovr">88</span> OVR
+
+                    </div>
+
+                  </div>
+
+                  <p id="h2h-p1-team" class="text-xs text-slate-400 truncate mt-0.5">ЛФК «Зенит» Мини</p>
+
+                  
+
+                  <div class="grid grid-cols-4 gap-1.5 mt-3 text-center text-[10px]">
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">М</span>
+
+                      <span id="h2h-p1-matches" class="font-bold text-white">14</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">Г</span>
+
+                      <span id="h2h-p1-goals" class="font-bold text-amber-400">22</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">П</span>
+
+                      <span id="h2h-p1-assists" class="font-bold text-sky-400">9</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">ЖК</span>
+
+                      <span id="h2h-p1-yc" class="font-bold text-yellow-400">3</span>
+
+                    </div>
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+            </div>
+
+
+
+            <!-- ЦЕНТР: VS & КНОПКА ПАННА-ДУЭЛИ 1х1 -->
+
+            <div class="lg:col-span-2 min-w-0 flex flex-col items-center justify-center gap-3 py-3 lg:py-0 px-1">
+
+              <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-cyan-500/20 border-2 border-rose-500/40 flex items-center justify-center text-lg font-black text-white shadow-xl shrink-0">
+
+                ⚔️
+
+              </div>
+
+              
+
+              <button onclick="startSoloPannaFight()" id="solo-fight-btn" class="w-full py-3 px-2 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-cyan-500 hover:from-amber-400 hover:to-cyan-400 text-slate-950 font-black text-xs uppercase tracking-wider transition-all transform hover:scale-105 shadow-lg shadow-rose-500/25 flex flex-col items-center justify-center gap-0.5 text-center">
+
+                <span class="flex items-center gap-1 text-[11px]"><i class="fa-solid fa-crown text-amber-950"></i> В КОРОБКУ 1х1!</span>
+
+                <span class="text-[9px] normal-case opacity-90 font-bold">Панна-дуэль</span>
+
+              </button>
+
+              <div class="text-[9px] text-slate-500 font-bold uppercase tracking-widest text-center">Panna 1x1</div>
+
+            </div>
+
+
+
+            <!-- БОЕЦ #2 (Правый циановый угол) -->
+
+            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-cyan-500/40 relative shadow-xl flex flex-col justify-between">
+
+              
+
+              <!-- Верхняя плашка бойца 2 -->
+
+              <div class="flex items-center justify-between pb-3 mb-3 border-b border-cyan-500/20">
+
+                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
+
+                  🔵 Дуэлянт #2 (Циановый угол)
+
+                </div>
+
+                <span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">Угол 2</span>
+
+              </div>
+
+
+
+              <!-- Селекторы бойца 2 -->
+
+              <div class="space-y-3 min-w-0">
+
+                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <select id="h2h-presets-select-2" onchange="loadPresetToDuel(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs font-bold text-cyan-300 focus:outline-none">
+
+                      <option value="">Пресеты...</option>
+
+                      <option value="ala">Воронин А. (11г+18п)</option>
+
+                      <option value="fixo">Сергей «Танк» (8ЖК)</option>
+
+                      <option value="goleiro">Смирнов М. (Вратарь)</option>
+
+                    </select>
+
+                  </div>
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <select id="h2h-fav-select-2" onchange="loadFavToDuel(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-cyan-400">
+
+                      <option value="">Из избранного...</option>
+
+                    </select>
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Поиск игрока 2 -->
+
+                <div class="relative">
+
+                  <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+
+                  <input id="h2h-search-input-2" type="text" placeholder="Поиск дуэлянта 2 по ФИО (3 лиги)..." oninput="handleDuelSearch(2, this.value)"
+
+                    class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
+
+                  <button onclick="clearDuelSearch(2)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
+
+                    <i class="fa-solid fa-xmark"></i>
+
+                  </button>
+
+                  <div id="h2h-search-results-2" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Визитка бойца 2 -->
+
+              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-4">
+
+                <div class="relative w-20 h-24 rounded-2xl overflow-hidden border-2 border-cyan-400/80 bg-slate-950 shrink-0 shadow-lg">
+
+                  <img id="h2h-p2-img" src="" class="w-full h-full object-cover">
+
+                  <span id="h2h-p2-pos" class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-cyan-500 text-slate-950">ALA</span>
+
+                </div>
+
+                <div class="min-w-0 flex-1">
+
+                  <div class="flex items-center justify-between gap-2">
+
+                    <h4 id="h2h-p2-name" class="text-base font-black text-white truncate">Артем Воронин</h4>
+
+                    <div class="px-2.5 py-1 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-black shrink-0">
+
+                      <span id="h2h-p2-ovr">85</span> OVR
+
+                    </div>
+
+                  </div>
+
+                  <p id="h2h-p2-team" class="text-xs text-slate-400 truncate mt-0.5">Спартак 5х5</p>
+
+                  
+
+                  <div class="grid grid-cols-4 gap-1.5 mt-3 text-center text-[10px]">
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">М</span>
+
+                      <span id="h2h-p2-matches" class="font-bold text-white">13</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">Г</span>
+
+                      <span id="h2h-p2-goals" class="font-bold text-amber-400">11</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">П</span>
+
+                      <span id="h2h-p2-assists" class="font-bold text-sky-400">18</span>
+
+                    </div>
+
+                    <div class="bg-slate-950 p-1 rounded-lg border border-slate-800">
+
+                      <span class="text-slate-500 block">ЖК</span>
+
+                      <span id="h2h-p2-yc" class="font-bold text-yellow-400">1</span>
+
+                    </div>
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+            </div>
+
+
+
+          </div>
+
+
+
+          <!-- ИНТЕРАКТИВНОЕ ОКНО ПАННА-ДУЭЛИ 1х1 -->
+
+          <div id="duel-battle-arena" class="mt-8 bg-slate-950/90 border-2 border-rose-500/40 rounded-3xl p-6 relative overflow-hidden hidden shadow-2xl">
+
+            <div class="flex flex-col sm:flex-row items-center justify-between pb-4 border-b border-slate-800 gap-4">
+
+              <div class="flex items-center gap-3">
+
+                <span class="w-3 h-3 rounded-full bg-rose-500 animate-ping"></span>
+
+                <h3 class="text-lg font-black text-white flex items-center gap-2">
+
+                  👑 ПРЯМОЙ ЭФИР: <span id="duel-live-title" class="text-amber-400">Панна-битва за звание Короля коробки</span>
+
+                </h3>
+
+              </div>
+
+              
+
+              <!-- Табло очков 1х1 -->
+
+              <div class="flex items-center gap-3 bg-slate-900 px-5 py-2 rounded-2xl border border-slate-700">
+
+                <span id="duel-score-p1-name" class="text-xs font-black text-amber-400">Боец 1</span>
+
+                <span class="text-2xl font-black text-white tracking-widest"><span id="duel-score-p1" class="text-amber-400">0</span> : <span id="duel-score-p2" class="text-cyan-400">0</span></span>
+
+                <span id="duel-score-p2-name" class="text-xs font-black text-cyan-400">Боец 2</span>
+
+              </div>
+
+            </div>
+
+
+
+
+            <!-- ГРАФИЧЕСКИЙ 2D РИНГ / КОРОБКА ПАННА 1х1 -->
+            <div class="relative w-full rounded-2xl overflow-hidden border border-rose-500/30 shadow-2xl bg-slate-950 mt-5">
+              <div class="flex items-center justify-between px-4 py-2 bg-slate-900/90 border-b border-slate-800 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping"></span>
+                  <span class="font-black text-white uppercase tracking-wider text-[11px]"><i class="fa-solid fa-gamepad text-rose-400 mr-1"></i> 2D Panna Cage</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button onclick="toggleDuelAnimationPause('solo')" id="solo-pause-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] border border-slate-700 transition">
+                    <i class="fa-solid fa-pause"></i> Пауза
+                  </button>
+                  <button onclick="setDuelSimulationSpeed('solo')" id="solo-speed-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold text-[10px] border border-slate-700 transition">
+                    ⚡ 1x
+                  </button>
+                </div>
+              </div>
+              <div class="relative w-full aspect-[16/9] sm:aspect-[2/1] max-h-[380px] bg-slate-950 flex items-center justify-center overflow-hidden">
+                <canvas id="panna-cage-canvas" class="w-full h-full block"></canvas>
+              </div>
+            </div>
+
+            <!-- Лента раундов панна-дуэли -->
+
+            <div id="duel-rounds-container" class="mt-6 space-y-3"></div>
+
+
+
+            <!-- Церемония Короля коробки -->
+
+            <div id="duel-winner-ceremony" class="mt-6 p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-700 text-center hidden"></div>
+
+          </div>
+
+
+
+          <!-- СРАВНИТЕЛЬНЫЕ ПОЛОСЫ ХАРАКТЕРИСТИК (H2H STAT BARS) -->
+
+          <div class="mt-8 bg-slate-950/60 p-6 rounded-3xl border border-slate-800">
+
+            <div class="flex items-center justify-between mb-4">
+
+              <h3 class="text-base font-black text-white flex items-center gap-2">
+
+                <i class="fa-solid fa-chart-simple text-amber-400"></i> Сравнение 6 характеристик 5х5
+
+              </h3>
+
+              <span class="text-xs text-slate-500">Золотой = Боец 1 · Циановый = Боец 2</span>
+
+            </div>
+
+
+
+            <div class="space-y-3.5" id="h2h-bars-container"></div>
+
+
+
+            <div class="mt-6 p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-800 text-center">
+
+              <div class="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">СКАУТСКИЙ ВЕРДИКТ</div>
+
+              <div id="h2h-verdict" class="text-sm font-black text-white"></div>
+
+            </div>
+
+          </div>
+
+
+
+        </div>
+
+
+
+        <!-- ############################################################## -->
+
+        <!-- РЕЖИМ 2: КОМАНДНАЯ БИТВА 5 НА 5 (МАТЧ ДВУХ ПЯТЁРОК)             -->
+
+        <!-- ############################################################## -->
+
+        <div id="battle-mode-team-section" class="relative z-10 hidden">
+
+          
+
+          <!-- ЗОНА ВЫБОРА КОМАНД / ПЯТЁРОК -->
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-stretch pt-4">
+
+            
+
+            <!-- КОМАНДА #1 (Золотые - Хозяева паркета) -->
+
+            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-amber-500/40 relative shadow-xl flex flex-col justify-between">
+
+              
+
+              <!-- Верхняя плашка команды 1 -->
+
+              <div class="flex items-center justify-between pb-3 mb-3 border-b border-amber-500/20">
+
+                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
+
+                  🟡 Команда #1 (Хозяева)
+
+                </div>
+
+                <span class="text-[10px] font-bold text-amber-400 uppercase tracking-widest">Хозяева</span>
+
+              </div>
+
+
+
+              <div class="space-y-3 min-w-0">
+
+                <div class="grid grid-cols-2 gap-2 w-full min-w-0">
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <button onclick="loadMyLineupToTeamBattle(1)" class="w-full min-w-0 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold transition flex items-center justify-center gap-1 truncate" title="Загрузить мою пятёрку из вкладки 5х5">
+
+                      <i class="fa-solid fa-people-group shrink-0"></i> <span class="truncate">Моя пятёрка</span>
+
+                    </button>
+
+                  </div>
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <select id="team-preset-select-1" onchange="loadPresetTeamToBattle(1, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-amber-400">
+
+                      <option value="">Команды...</option>
+
+                      <option value="zenit">ЛФК «Зенит»</option>
+
+                      <option value="polynom">Полином</option>
+
+                      <option value="solyanka">Солянка 5х5</option>
+
+                    </select>
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Поиск команды 1 по 3 лигам -->
+
+                <div class="relative">
+
+                  <i class="fa-solid fa-shield-halved absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+
+                  <input id="team-search-input-1" type="text" placeholder="Поиск команды 1 по 3 лигам..." oninput="handleTeamBattleSearch(1, this.value)"
+
+                    class="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
+
+                  <button onclick="clearTeamBattleSearch(1)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
+
+                    <i class="fa-solid fa-xmark"></i>
+
+                  </button>
+
+                  <div id="team-search-results-1" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Визитка команды 1 -->
+
+              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800">
+
+                <div class="flex items-center justify-between gap-3 mb-3">
+
+                  <div class="flex items-center gap-2.5 min-w-0">
+
+                    <div id="team-1-badge" class="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-xl shrink-0">⚽</div>
+
+                    <div class="min-w-0">
+
+                      <h4 id="team-1-name" class="text-base font-black text-white truncate">ЛФК «Зенит» Мини</h4>
+
+                      <div id="team-1-league" class="text-[10px] text-amber-400">Лига 5х5 (Екатеринбург)</div>
+
+                    </div>
+
+                  </div>
+
+                  <div class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-black shrink-0">
+
+                    <span id="team-1-ovr">86</span> OVR
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Пятёрка игроков на поле -->
+
+                <div id="team-1-roster-preview" class="grid grid-cols-5 gap-1.5 text-center mt-2">
+
+                  <!-- Генерируется через JS -->
+
+                </div>
+
+
+
+                <!-- Сила линий -->
+
+                <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800/80 text-[10px] text-center">
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Атака</span>
+
+                    <span id="team-1-att-rating" class="font-black text-amber-400">89</span>
+
+                  </div>
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Оборона</span>
+
+                    <span id="team-1-def-rating" class="font-black text-emerald-400">82</span>
+
+                  </div>
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Вратарь</span>
+
+                    <span id="team-1-gk-rating" class="font-black text-sky-400">85</span>
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+            </div>
+
+
+
+            <!-- ЦЕНТР: VS & КНОПКА СТАРТА МАТЧА 5х5 -->
+
+            <div class="lg:col-span-2 min-w-0 flex flex-col items-center justify-center gap-3 py-3 lg:py-0 px-1">
+
+              <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-cyan-500/20 border-2 border-emerald-500/40 flex items-center justify-center text-lg font-black text-white shadow-xl shrink-0">
+
+                ⚽
+
+              </div>
+
+              
+
+              <button onclick="startTeam5x5Match()" id="team-fight-btn" class="w-full py-3 px-2 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-xs uppercase tracking-wider transition-all transform hover:scale-105 shadow-lg shadow-emerald-500/25 flex flex-col items-center justify-center gap-0.5 text-center">
+
+                <span class="flex items-center gap-1 text-[11px]"><i class="fa-solid fa-play text-slate-950"></i> МАТЧ 5 НА 5!</span>
+
+                <span class="text-[9px] normal-case opacity-90 font-bold">2 тайма по 25 мин</span>
+
+              </button>
+
+              <div class="text-[9px] text-slate-500 font-bold uppercase tracking-widest text-center">Futsal 5x5</div>
+
+            </div>
+
+
+
+            <!-- КОМАНДА #2 (Циановые - Гости паркета) -->
+
+            <div class="lg:col-span-5 min-w-0 bg-slate-950 p-4 sm:p-5 rounded-3xl border-2 border-cyan-500/40 relative shadow-xl flex flex-col justify-between">
+
+              
+
+              <!-- Верхняя плашка команды 2 -->
+
+              <div class="flex items-center justify-between pb-3 mb-3 border-b border-cyan-500/20">
+
+                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-500 to-cyan-600 text-slate-950 text-xs font-black uppercase tracking-wider shadow">
+
+                  🔵 Команда #2 (Гости)
+
+                </div>
+
+                <span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">Гости</span>
+
+              </div>
+
+
+
+              <div class="space-y-3 min-w-0">
+
+                <div class="grid grid-cols-1 gap-2 w-full min-w-0">
+
+                  <div class="min-w-0 w-full overflow-hidden">
+
+                    <select id="team-preset-select-2" onchange="loadPresetTeamToBattle(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs font-bold text-cyan-300 focus:outline-none">
+
+                      <option value="">Готовые команды...</option>
+
+                      <option value="athletic">ФК «Атлетик»</option>
+
+                      <option value="spartak">Спартак 5х5</option>
+
+                      <option value="dinamo">Динамо Футзал</option>
+
+                    </select>
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Поиск команды 2 по 3 лигам -->
+
+                <div class="relative">
+
+                  <i class="fa-solid fa-shield-halved absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+
+                  <input id="team-search-input-2" type="text" placeholder="Поиск команды 2 по 3 лигам..." oninput="handleTeamBattleSearch(2, this.value)"
+
+                    class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
+
+                  <button onclick="clearTeamBattleSearch(2)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-xs">
+
+                    <i class="fa-solid fa-xmark"></i>
+
+                  </button>
+
+                  <div id="team-search-results-2" class="hidden absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 p-2 space-y-1 text-xs"></div>
+
+                </div>
+
+              </div>
+
+
+
+              <!-- Визитка команды 2 -->
+
+              <div class="mt-5 p-4 rounded-2xl bg-slate-900/90 border border-slate-800">
+
+                <div class="flex items-center justify-between gap-3 mb-3">
+
+                  <div class="flex items-center gap-2.5 min-w-0">
+
+                    <div id="team-2-badge" class="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-xl shrink-0">🛡️</div>
+
+                    <div class="min-w-0">
+
+                      <h4 id="team-2-name" class="text-base font-black text-white truncate">ФК «Атлетик»</h4>
+
+                      <div id="team-2-league" class="text-[10px] text-cyan-400">Лига Старт (Екатеринбург)</div>
+
+                    </div>
+
+                  </div>
+
+                  <div class="px-2.5 py-1 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-black shrink-0">
+
+                    <span id="team-2-ovr">84</span> OVR
+
+                  </div>
+
+                </div>
+
+
+
+                <!-- Пятёрка игроков на поле -->
+
+                <div id="team-2-roster-preview" class="grid grid-cols-5 gap-1.5 text-center mt-2">
+
+                  <!-- Генерируется через JS -->
+
+                </div>
+
+
+
+                <!-- Сила линий -->
+
+                <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800/80 text-[10px] text-center">
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Атака</span>
+
+                    <span id="team-2-att-rating" class="font-black text-amber-400">83</span>
+
+                  </div>
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Оборона</span>
+
+                    <span id="team-2-def-rating" class="font-black text-emerald-400">87</span>
+
+                  </div>
+
+                  <div class="bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+
+                    <span class="text-slate-500 block">Вратарь</span>
+
+                    <span id="team-2-gk-rating" class="font-black text-sky-400">83</span>
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+            </div>
+
+
+
+          </div>
+
+
+
+          <!-- ТАБЛО И ПРЯМАЯ ТРАНСЛЯЦИЯ МАТЧА 5х5 -->
+
+          <div id="team-match-arena" class="mt-8 bg-slate-950/90 border-2 border-emerald-500/40 rounded-3xl p-6 relative overflow-hidden hidden shadow-2xl">
+
+            <div class="flex flex-col sm:flex-row items-center justify-between pb-4 border-b border-slate-800 gap-4">
+
+              <div class="flex items-center gap-3">
+
+                <span class="w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
+
+                <h3 class="text-lg font-black text-white flex items-center gap-2">
+
+                  ⏱️ ПРЯМОЙ ЭФИР МАТЧА 5х5: <span id="team-match-minute" class="text-emerald-400">1-й тайм</span>
+
+                </h3>
+
+              </div>
+
+              
+
+              <!-- Большое табло матча -->
+
+              <div class="flex items-center gap-4 bg-slate-900 px-6 py-2.5 rounded-2xl border border-slate-700">
+
+                <span id="match-score-t1-name" class="text-xs sm:text-sm font-black text-amber-400 truncate max-w-[120px]">Команда 1</span>
+
+                <span class="text-3xl font-black text-white tracking-widest"><span id="match-score-t1" class="text-amber-400">0</span> : <span id="match-score-t2" class="text-cyan-400">0</span></span>
+
+                <span id="match-score-t2-name" class="text-xs sm:text-sm font-black text-cyan-400 truncate max-w-[120px]">Команда 2</span>
+
+              </div>
+
+            </div>
+
+
+
+            <!-- Статистика фолов в тайме (накопление до 6 фолов → дабл-пенальти) -->
+
+            <div class="flex items-center justify-between mt-4 px-4 py-2 rounded-xl bg-slate-900/60 border border-slate-800 text-xs font-bold text-slate-400">
+
+              <div class="flex items-center gap-2">
+
+                <span>Фолы хозяев:</span>
+
+                <span id="team-1-fouls" class="text-yellow-400 font-black">0 / 5</span>
+
+              </div>
+
+              <div class="text-[11px] text-slate-500 uppercase">6-й фол = 10-метровый дабл-пенальти</div>
+
+              <div class="flex items-center gap-2">
+
+                <span>Фолы гостей:</span>
+
+                <span id="team-2-fouls" class="text-yellow-400 font-black">0 / 5</span>
+
+              </div>
+
+            </div>
+
+
+
+
+            <!-- ГРАФИЧЕСКИЙ 2D ФУТЗАЛЬНЫЙ ПАРКЕТ 5х5 -->
+            <div class="relative w-full rounded-2xl overflow-hidden border border-emerald-500/30 shadow-2xl bg-slate-950 mt-5">
+              <div class="flex items-center justify-between px-4 py-2 bg-slate-900/90 border-b border-slate-800 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+                  <span class="font-black text-white uppercase tracking-wider text-[11px]"><i class="fa-solid fa-futbol text-emerald-400 mr-1"></i> 2D Futsal Arena 5x5</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button onclick="toggleDuelAnimationPause('team')" id="team-pause-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] border border-slate-700 transition">
+                    <i class="fa-solid fa-pause"></i> Пауза
+                  </button>
+                  <button onclick="setDuelSimulationSpeed('team')" id="team-speed-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-[10px] border border-slate-700 transition">
+                    ⚡ 1x
+                  </button>
+                  <button onclick="skipDuelAnimationToEnd('team')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white font-bold text-[10px] border border-slate-700 transition" title="Мгновенно рассчитать">
+                    <i class="fa-solid fa-forward-step"></i> Итог
+                  </button>
+                </div>
+              </div>
+              <div class="relative w-full aspect-[16/9] sm:aspect-[2/1] max-h-[440px] bg-slate-950 flex items-center justify-center overflow-hidden">
+                <canvas id="team-match-canvas" class="w-full h-full block"></canvas>
+              </div>
+            </div>
+
+            <!-- Хроника опасных моментов матча -->
+
+            <div id="team-match-events-container" class="mt-6 space-y-2.5 max-h-96 overflow-y-auto pr-1"></div>
+
+
+
+            <!-- Итоги матча и MVP встречи -->
+
+            <div id="team-match-summary" class="mt-6 p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-900 to-cyan-500/10 border border-slate-700 text-center hidden"></div>
+
+          </div>
+
+
+
+          <!-- СРАВНЕНИЕ КОМАНДНЫХ РЕЙТИНГОВ -->
+
+          <div class="mt-8 bg-slate-950/60 p-6 rounded-3xl border border-slate-800">
+
+            <h3 class="text-base font-black text-white mb-4 flex items-center gap-2">
+
+              <i class="fa-solid fa-chart-line text-emerald-400"></i> Аналитика противостояния стилей 5х5
+
+            </h3>
+
+            <div id="team-bars-container" class="space-y-3.5"></div>
+
+          </div>
+
+
+
+        </div>
+
+
+
+      </div>
+
+    </div>
+
+
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА 3: ПРЕВЬЮ МАТЧА КОМАНД 5x5         -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-teams-preview" class="tab-content hidden">
+
+      <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
+
+        <h2 class="text-xl font-black text-white mb-2 flex items-center gap-2">
+
+          <i class="fa-solid fa-shield-halved text-amber-400"></i> Превью матча: 5×5 Match Center
+
+        </h2>
+
+        <p class="text-xs text-slate-400 mb-6">Анализ противостояния стилей: взломает ли лучшая атака плотную оборону соперника?</p>
+
+
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
+
+          
+
+          <!-- Команда 1 -->
+
+          <div class="bg-slate-950 p-6 rounded-3xl border border-amber-400/20 text-center">
+
+            <div class="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center text-3xl font-black mx-auto mb-3">
+
+              ⚡
+
+            </div>
+
+            <h3 class="text-lg font-black text-white">ЛФК «Зенит» Мини</h3>
+
+            <p class="text-xs text-amber-400 font-bold uppercase tracking-wider mb-4">Атакующий стиль (Пивот-система)</p>
+
+
+
+            <div class="space-y-2 text-xs font-semibold">
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Забитых за матч:</span>
+
+                <span class="text-white font-bold">5.4 гола</span>
+
+              </div>
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Пропущенных за матч:</span>
+
+                <span class="text-white font-bold">3.2 гола</span>
+
+              </div>
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Фолов за тайм:</span>
+
+                <span class="text-yellow-400 font-bold">3.8 (Низкий риск дабл-пенальти)</span>
+
+              </div>
+
+            </div>
+
+          </div>
+
+
+
+          <!-- Счётчик / Прогноз VS -->
+
+          <div class="text-center p-4">
+
+            <div class="text-3xl font-black text-amber-400 tracking-widest mb-1">VS</div>
+
+            <div class="text-xs text-slate-400 font-semibold mb-4">Суббота, 11:30 | Манеж 1</div>
+
+
+
+            <div class="bg-slate-950/80 border border-slate-800 p-4 rounded-2xl">
+
+              <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Прогноз модели:</div>
+
+              <div class="text-2xl font-black text-emerald-400 mb-1">5 : 3</div>
+
+              <p class="text-xs text-slate-300">Победа за счет высокой реализации на дальней штанге</p>
+
+            </div>
+
+          </div>
+
+
+
+          <!-- Команда 2 -->
+
+          <div class="bg-slate-950 p-6 rounded-3xl border border-cyan-400/20 text-center">
+
+            <div class="w-16 h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 flex items-center justify-center text-3xl font-black mx-auto mb-3">
+
+              🛡️
+
+            </div>
+
+            <h3 class="text-lg font-black text-white">ФК «Атлетик»</h3>
+
+            <p class="text-xs text-cyan-400 font-bold uppercase tracking-wider mb-4">Низкий блок («Автобус» и контры)</p>
+
+
+
+            <div class="space-y-2 text-xs font-semibold">
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Забитых за матч:</span>
+
+                <span class="text-white font-bold">2.8 гола</span>
+
+              </div>
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Пропущенных за матч:</span>
+
+                <span class="text-white font-bold">2.1 гола</span>
+
+              </div>
+
+              <div class="flex justify-between bg-slate-900 p-2.5 rounded-xl">
+
+                <span class="text-slate-400">Фолов за тайм:</span>
+
+                <span class="text-red-400 font-bold">5.2 (Опасность 10-метровых!)</span>
+
+              </div>
+
+            </div>
+
+          </div>
+
+
+
+        </div>
+
+
+
+      </div>
+
+    </div>
+
+
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА 4: РЕАЛЬНЫЕ ИГРОКИ / ИМПОРТ       -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-import-data" class="tab-content hidden">
+
+
+
+      <!-- Статус сервера + выбор лиги -->
+
+      <div class="mb-6 bg-slate-900/70 border border-slate-800 p-5 rounded-3xl flex flex-wrap items-center gap-4 justify-between">
+
+        <div class="flex items-center gap-3">
+
+          <div id="server-status-dot" class="w-3 h-3 rounded-full bg-slate-600 animate-pulse"></div>
+
+          <div>
+
+            <div class="text-sm font-bold text-white">Источник данных</div>
+
+            <div id="server-status-text" class="text-xs text-slate-400">Проверяем подключение к серверу...</div>
+
+          </div>
+
+        </div>
+
+        <div class="flex flex-wrap gap-3 items-center">
+
+          <div>
+
+            <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Лига</label>
+
+            <select id="source-select" onchange="onSourceChange()" class="bg-slate-950 border border-slate-700 text-sm font-bold text-white rounded-xl px-3 py-2 focus:outline-none focus:border-amber-400">
+
+              <option value="liga5x5">Лига 5x5 | Екатеринбург</option>
+
+              <option value="ligastart">Лига Старт</option>
+
+            </select>
+
+          </div>
+
+          <div>
+
+            <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Сезон</label>
+
+            <select id="season-select" onchange="onSeasonChange()" class="bg-slate-950 border border-slate-700 text-sm font-bold text-white rounded-xl px-3 py-2 focus:outline-none focus:border-amber-400">
+
+              <option value="">Текущий</option>
+
+            </select>
+
+          </div>
+
+          <div class="self-end">
+
+            <button onclick="refreshPlayers()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2">
+
+              <i class="fa-solid fa-rotate"></i> Обновить
+
+            </button>
+
+          </div>
+
+        </div>
+
+      </div>
+
+
+
+      <!-- Список реальных игроков -->
+
+      <div class="bg-slate-900/70 border border-slate-800 p-5 rounded-3xl">
+
+        <div class="flex items-center justify-between gap-4 mb-4 flex-wrap">
+
+          <h2 class="text-lg font-black text-white flex items-center gap-2">
+
+            <i class="fa-solid fa-users text-amber-400"></i> Реальные игроки лиги
+
+            <span id="players-count" class="text-sm font-medium text-slate-400 ml-1"></span>
+
+          </h2>
+
+          <div class="relative">
+
+            <i class="fa-solid fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
+
+            <input id="players-search" type="text" placeholder="Поиск по фамилии..." oninput="filterPlayers()"
+
+              class="bg-slate-950 border border-slate-700 text-sm text-white rounded-xl pl-8 pr-4 py-2 focus:outline-none focus:border-amber-400 w-56">
+
+          </div>
+
+        </div>
+
+
+
+        <div id="players-loading" class="hidden text-center py-10 text-slate-400">
+
+          <i class="fa-solid fa-spinner fa-spin text-2xl text-amber-400 mb-3"></i>
+
+          <div class="text-sm font-semibold">Загружаем данные с сайта лиги...</div>
+
+          <div class="text-xs text-slate-500 mt-1">Парсим бомбардиров, это займёт несколько секунд</div>
+
+        </div>
+
+
+
+        <div id="real-players-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[600px] overflow-y-auto pr-1">
+
+          <div class="text-center text-slate-500 py-10 col-span-2 text-sm">
+
+            <i class="fa-solid fa-terminal text-amber-400/50 text-3xl mb-3"></i><br>
+
+            Запустите сервер в терминале:<br>
+
+            <code class="bg-slate-800 px-2 py-1 rounded text-amber-300 mt-2 inline-block">python server.py</code><br>
+
+            <span class="text-xs mt-2 inline-block text-slate-600">Затем нажмите «Обновить» выше</span>
+
+          </div>
+
+        </div>
+
+
+
+        <p class="text-[11px] text-slate-500 mt-4 border-t border-slate-800 pt-3">
+
+          <i class="fa-solid fa-circle-info text-slate-600 mr-1"></i>
+
+          Клик по игроку загружает его реальную статистику на карточку. Карточка автоматически рассчитает все футзальные характеристики.
+
+        </p>
+
+      </div>
+
+
+
+    </div>
+
+
+
+    <!-- ========================================== -->
+
+    <!-- ВКЛАДКА: ИЗБРАННЫЕ ИГРОКИ (SQLITE БАЗА)    -->
+
+    <!-- ========================================== -->
+
+    <div id="tab-favorites" class="tab-content hidden">
+
+      <div class="bg-slate-900/70 border border-slate-800 p-6 rounded-3xl">
+
+        <div class="flex items-center justify-between gap-4 mb-6 flex-wrap">
+
+          <div>
+
+            <h2 class="text-xl font-black text-white flex items-center gap-2">
+
+              <i class="fa-solid fa-star text-amber-400"></i> Избранные игроки (База SQLite)
+
+            </h2>
+
+            <p class="text-xs text-slate-400">Игроки, сохраненные в локальную базу данных futsal_scout.db</p>
+
+          </div>
+
+          <button onclick="loadFavoritesList()" class="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-2">
+
+            <i class="fa-solid fa-rotate"></i> Обновить список
+
+          </button>
+
+        </div>
+
+
+
+        <div id="favorites-list-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+
+          <!-- Динамические карточки избранных -->
+
+        </div>
+
+      </div>
+
+    </div>
+
+
+
+  </main>
+
+
+
+  <script src="/futsal_2d_engine.js?v=1"></script>
+  <script src="/app.js?v=3"></script>
+
+</body>
+
+</html>
+
