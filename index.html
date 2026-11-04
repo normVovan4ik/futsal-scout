@@ -1759,6 +1759,9 @@
                   <button onclick="setDuelSimulationSpeed('solo')" id="solo-speed-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold text-[10px] border border-slate-700 transition">
                     ⚡ 1x
                   </button>
+                <button onclick="toggleDuelSound()" id="solo-sound-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold text-[10px] border border-slate-700 transition flex items-center gap-1" title="Включить / Выключить звук и комментатора">
+                  <i class="fa-solid fa-volume-high"></i> <span id="solo-sound-text">Звук: ВКЛ</span>
+                </button>
                 </div>
               </div>
               <div class="relative w-full aspect-[16/9] sm:aspect-[2/1] max-h-[380px] bg-slate-950 flex items-center justify-center overflow-hidden">
@@ -2247,6 +2250,9 @@
                   <button onclick="setDuelSimulationSpeed('team')" id="team-speed-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-[10px] border border-slate-700 transition">
                     ⚡ 1x
                   </button>
+                <button onclick="toggleDuelSound()" id="team-sound-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold text-[10px] border border-slate-700 transition flex items-center gap-1" title="Включить / Выключить звук и комментатора">
+                  <i class="fa-solid fa-volume-high"></i> <span id="team-sound-text">Звук: ВКЛ</span>
+                </button>
                   <button onclick="skipDuelAnimationToEnd('team')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white font-bold text-[10px] border border-slate-700 transition" title="Мгновенно рассчитать">
                     <i class="fa-solid fa-forward-step"></i> Итог
                   </button>

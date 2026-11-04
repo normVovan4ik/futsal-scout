@@ -1,20 +1,383 @@
 // =============================================================================
-// Futsal 2D Match Engine v1.0
+// Futsal 2D Match Engine v2.0 (with Web Audio SFX & Voice Commentary)
 // Интерактивный графический 2D-движок футзального матча (Canvas HTML5)
 // Поддерживает:
 // 1. Уличную коробку Панна-дуэлей 1х1 (Panna Cage Arena)
 // 2. Официальный футзальный паркет 5х5 (Futsal 5v5 Arena Showdown)
-// С физикой мяча, перемещением фишек, распасовкой, ударами, сэйвами, голами,
-// дабл-пенальти (10м), карточками и празднованием.
+// 3. Звуковые эффекты на Web Audio API (свисток, удары с пыра, штанги, сэйвы, сирена, рев зала)
+// 4. Голосовой русский комментатор матча (SpeechSynthesis с футзальным сленгом)
 // =============================================================================
 
 (function () {
-  const Futsal2D = {
-    solo: null,
-    team: null
+  // ---------------------------------------------------------------------------
+  // МОДУЛЬ ЗВУКА И ГОЛОСОВОГО КОММЕНТАТОРА (FutsalAudio)
+  // ---------------------------------------------------------------------------
+  const FutsalAudio = {
+    ctx: null,
+    isMuted: false,
+    selectedVoice: null,
+
+    phrases: {
+      kickoff: [
+        "Свисток дан, матч начался! Поехали!",
+        "Мяч в игре! Смотрим футзал высшей пробы.",
+        "Погнали! На паркете жара с первых секунд!"
+      ],
+      panna_knockout: [
+        "Ой-ой-ой! В домик! Чистая панна, это же нокаут!",
+        "Между ног прокинул! Убирай в буфет, парень на лопатках!",
+        "Какая красота! Пробросил между ног на противоходе!",
+        "Панна! Вот это футзальный скилл, чистый восторг!"
+      ],
+      panna_draw: [
+        "Плотная стойка в обороне, между ног не пустил!",
+        "Грамотно перекрыл домик, боевая ничья в раунде."
+      ],
+      micro_goal: [
+        "С пыра точно в угол микро-ворот!",
+        "Заколачивает низом, отличный выстрел!",
+        "Филигранное попадание в ворота!"
+      ],
+      cage_wall: [
+        "Жёсткая борьба у сетки клетки, плечо в плечо!",
+        "Корпус поставил, мяч прижал подошвой, выцарапал очко!"
+      ],
+      attack: [
+        "Опасная контратака, плотный удар!",
+        "Разгоняют атаку по бровке, передача под удар!",
+        "Пристрелка по воротам с дистанции!"
+      ],
+      goal: [
+        "ГО-О-ОЛ! Какая пушка страшная прямо в девятку!",
+        "ГО-О-ОЛ! Раскатали до верного, замыкание на дальней штанге!",
+        "Голешник! С носка в самый угол, без шансов!",
+        "Вынимай из сетки! Мяч в воротах!"
+      ],
+      save: [
+        "Вот это сэйвище! В шпагате достаёт на ленточке!",
+        "Вратарь — стена! Мёртвый мяч потащил на угловой!",
+        "Блестящая реакция голкипера, аплодисменты зала!"
+      ],
+      foul: [
+        "Судья, свисти! Жёсткий стык в центре, это фол!",
+        "Срыв быстрой контратаки, опасный фол на паркете!",
+        "По ногам досталось, арбитр предупреждает игрока."
+      ],
+      double_penalty: [
+        "Шестой командный фол! Десятиметровый дабл-пенальти без стенки!",
+        "Один на один с десяти метров! Нервы на пределе!"
+      ],
+      flying_gk: [
+        "Ва-банк! Вратаря сняли, манишку надели — пошёл пятый полевой!",
+        "Численное большинство пять в четыре! Начинается штурм!"
+      ],
+      halftime: [
+        "Свисток на перерыв! Пора попить водички и перевести дух.",
+        "Первый тайм позади, равная и плотная игра."
+      ],
+      fulltime: [
+        "Финальная сирена! Какой матч, аплодисменты залу!",
+        "Всё, свисток! Победная точка в сегодняшней битве на паркете!"
+      ]
+    },
+
+    init() {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        const load = () => {
+          const voices = window.speechSynthesis.getVoices();
+          this.selectedVoice = voices.find(v => v.lang.startsWith("ru")) || null;
+        };
+        load();
+        if (window.speechSynthesis.onvoiceschanged !== undefined) {
+          window.speechSynthesis.onvoiceschanged = load;
+        }
+      }
+    },
+
+    getAudioContext() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) this.ctx = new AudioCtx();
+      }
+      if (this.ctx && this.ctx.state === "suspended") {
+        this.ctx.resume();
+      }
+      return this.ctx;
+    },
+
+    toggleMute() {
+      this.isMuted = !this.isMuted;
+      if (this.isMuted && typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+      return this.isMuted;
+    },
+
+    // 1. Удар по футзальному мячу (глухой бас + щелчок обуви)
+    playKick() {
+      if (this.isMuted) return;
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const t = ctx.currentTime;
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(170, t);
+      osc.frequency.exponentialRampToValueAtTime(36, t + 0.08);
+
+      gain.gain.setValueAtTime(0.7, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(t);
+      osc.stop(t + 0.09);
+    },
+
+    // 2. Свисток арбитра с эффектом дрожания горошины в камере (LFO vibrato)
+    playWhistle(type = "single") {
+      if (this.isMuted) return;
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+
+      const playTone = (startOffset, dur) => {
+        const t = ctx.currentTime + startOffset;
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const lfo = ctx.createOscillator();
+        const lfoGain = ctx.createGain();
+        const gain = ctx.createGain();
+
+        osc1.type = "sine";
+        osc2.type = "sine";
+        osc1.frequency.value = 2550;
+        osc2.frequency.value = 2890;
+
+        lfo.frequency.value = 28;
+        lfoGain.gain.value = 160;
+        lfo.connect(osc1.frequency);
+        lfo.connect(osc2.frequency);
+
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.3, t + 0.02);
+        gain.gain.setValueAtTime(0.3, t + dur - 0.03);
+        gain.gain.linearRampToValueAtTime(0.001, t + dur);
+
+        osc1.connect(gain);
+        osc2.connect(gain);
+        gain.connect(ctx.destination);
+
+        lfo.start(t);
+        osc1.start(t);
+        osc2.start(t);
+        lfo.stop(t + dur);
+        osc1.stop(t + dur);
+        osc2.stop(t + dur);
+      };
+
+      if (type === "single" || type === "kickoff") {
+        playTone(0, 0.22);
+      } else if (type === "foul") {
+        playTone(0, 0.35);
+      } else if (type === "double" || type === "halftime") {
+        playTone(0, 0.18);
+        playTone(0.24, 0.22);
+      } else if (type === "triple" || type === "fulltime") {
+        playTone(0, 0.16);
+        playTone(0.22, 0.16);
+        playTone(0.44, 0.38);
+      }
+    },
+
+    // 3. Звон штанги / перекладины ворот
+    playPostHit() {
+      if (this.isMuted) return;
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const t = ctx.currentTime;
+
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc1.type = "triangle";
+      osc2.type = "sine";
+      osc1.frequency.setValueAtTime(1320, t);
+      osc2.frequency.setValueAtTime(2640, t);
+
+      gain.gain.setValueAtTime(0.5, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + 0.65);
+      osc2.stop(t + 0.65);
+    },
+
+    // 4. Сэйв голкипера
+    playSave() {
+      if (this.isMuted) return;
+      this.playKick();
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const t = ctx.currentTime;
+
+      const bufferSize = ctx.sampleRate * 0.2;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(800, t);
+      filter.Q.value = 3;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.25, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      noise.start(t);
+      noise.stop(t + 0.2);
+    },
+
+    // 5. Рев трибун и празднование гола
+    playGoalCheer() {
+      if (this.isMuted) return;
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const t = ctx.currentTime;
+
+      // Сирена / Рожок арены
+      const horn = ctx.createOscillator();
+      const hornGain = ctx.createGain();
+      horn.type = "sawtooth";
+      horn.frequency.setValueAtTime(220, t);
+      horn.frequency.setValueAtTime(277, t + 0.15);
+      horn.frequency.setValueAtTime(330, t + 0.35);
+
+      hornGain.gain.setValueAtTime(0.22, t);
+      hornGain.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+      horn.connect(hornGain);
+      hornGain.connect(ctx.destination);
+      horn.start(t);
+      horn.stop(t + 0.7);
+
+      // Шум ликующего зала
+      const bufferSize = ctx.sampleRate * 1.5;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.5;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(600, t);
+      filter.frequency.linearRampToValueAtTime(1400, t + 0.4);
+      filter.frequency.linearRampToValueAtTime(400, t + 1.5);
+
+      const noiseGain = ctx.createGain();
+      noiseGain.gain.setValueAtTime(0.05, t);
+      noiseGain.gain.linearRampToValueAtTime(0.25, t + 0.3);
+      noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 1.5);
+
+      noise.connect(filter);
+      filter.connect(noiseGain);
+      noiseGain.connect(ctx.destination);
+
+      noise.start(t);
+      noise.stop(t + 1.5);
+    },
+
+    // 6. Победная фанфара панны
+    playPannaFanfare() {
+      if (this.isMuted) return;
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const t = ctx.currentTime;
+
+      [261.6, 329.6, 392.0, 523.2, 659.2].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const startTime = t + idx * 0.08;
+
+        osc.type = "triangle";
+        osc.frequency.value = freq;
+
+        gain.gain.setValueAtTime(0.25, startTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.4);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(startTime);
+        osc.stop(startTime + 0.4);
+      });
+    },
+
+    // Голосовой комментатор
+    commentate(type, extraName = "", priority = false) {
+      if (this.isMuted) return;
+      if (typeof window === "undefined" || !window.speechSynthesis) return;
+
+      const list = this.phrases[type];
+      if (!list || !list.length) return;
+
+      let phrase = list[Math.floor(Math.random() * list.length)];
+      if (extraName && (type === "goal" || type === "panna_knockout")) {
+        const shortName = extraName.trim().split(" ")[0];
+        phrase = `${shortName}! ` + phrase;
+      }
+
+      try {
+        if (priority || type === "goal" || type === "panna_knockout") {
+          window.speechSynthesis.cancel();
+        } else if (window.speechSynthesis.speaking) {
+          return;
+        }
+
+        const utt = new SpeechSynthesisUtterance(phrase);
+        if (this.selectedVoice) {
+          utt.voice = this.selectedVoice;
+        }
+        utt.lang = "ru-RU";
+        utt.rate = 1.08;
+        utt.pitch = 1.04;
+        window.speechSynthesis.speak(utt);
+      } catch (e) {
+        console.warn("Speech error:", e);
+      }
+    }
   };
 
-  // Вспомогательная функция интерполяции
+  FutsalAudio.init();
+
+  // ---------------------------------------------------------------------------
+  // ОБЩИЕ УТИЛИТЫ
+  // ---------------------------------------------------------------------------
+  const Futsal2D = {
+    solo: null,
+    team: null,
+    audio: FutsalAudio
+  };
+
   function lerp(a, b, t) {
     return a + (b - a) * t;
   }
@@ -130,18 +493,15 @@
 
       const rate = 0.08 * this.speed;
 
-      // Плавное движение бойцов
       [this.f1, this.f2].forEach(f => {
         f.x = lerp(f.x, f.targetX, rate);
         f.y = lerp(f.y, f.targetY, rate);
         if (f.wobble > 0) f.wobble -= 0.05 * this.speed;
       });
 
-      // Плавное движение мяча
       this.ball.x = lerp(this.ball.x, this.ball.targetX, rate * 1.5);
       this.ball.y = lerp(this.ball.y, this.ball.targetY, rate * 1.5);
 
-      // След мяча
       if (dist(this.ball.x, this.ball.y, this.ball.targetX, this.ball.targetY) > 5) {
         this.ball.trail.push({ x: this.ball.x, y: this.ball.y, alpha: 0.8 });
       }
@@ -150,7 +510,6 @@
         if (this.ball.trail[i].alpha <= 0) this.ball.trail.splice(i, 1);
       }
 
-      // Частицы
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.x += p.vx * this.speed;
@@ -179,7 +538,7 @@
       ctx.fillStyle = "#090d16";
       ctx.fillRect(0, 0, w, h);
 
-      // Текстура клетки (сетка ограждения)
+      // Сетка ограждения
       ctx.strokeStyle = "rgba(255, 255, 255, 0.03)";
       ctx.lineWidth = 1;
       const step = 25;
@@ -196,7 +555,7 @@
         ctx.stroke();
       }
 
-      // Ограждение коробки (овальная/закругленная клетка)
+      // Ограждение коробки (неон)
       ctx.save();
       ctx.strokeStyle = "rgba(244, 63, 94, 0.4)";
       ctx.lineWidth = 4;
@@ -224,14 +583,14 @@
       ctx.arc(w / 2, h / 2, 4, 0, Math.PI * 2);
       ctx.fill();
 
-      // Микро-ворота слева (ворота Бойца 1)
+      // Микро-ворота слева
       ctx.fillStyle = "rgba(245, 158, 11, 0.25)";
       ctx.strokeStyle = "#f59e0b";
       ctx.lineWidth = 3;
       ctx.strokeRect(18, h / 2 - 35, 16, 70);
       ctx.fillRect(18, h / 2 - 35, 16, 70);
 
-      // Микро-ворота справа (ворота Бойца 2)
+      // Микро-ворота справа
       ctx.fillStyle = "rgba(6, 182, 212, 0.25)";
       ctx.strokeStyle = "#06b6d4";
       ctx.lineWidth = 3;
@@ -248,13 +607,11 @@
 
       // Мяч
       ctx.save();
-      // Тень мяча
       ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
       ctx.beginPath();
       ctx.ellipse(this.ball.x, this.ball.y + 6, this.ball.radius * 1.1, this.ball.radius * 0.6, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Сам мяч
       ctx.fillStyle = "#ffffff";
       ctx.shadowColor = "#ffffff";
       ctx.shadowBlur = 8;
@@ -265,7 +622,6 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Пятнышки на мяче
       ctx.fillStyle = "#0f172a";
       ctx.beginPath();
       ctx.arc(this.ball.x - 2, this.ball.y - 2, 2, 0, Math.PI * 2);
@@ -276,7 +632,7 @@
       this.drawFighter(this.f1);
       this.drawFighter(this.f2);
 
-      // Частицы салюта/искр
+      // Частицы
       this.particles.forEach(p => {
         ctx.fillStyle = p.color;
         ctx.globalAlpha = p.alpha;
@@ -286,7 +642,7 @@
         ctx.globalAlpha = 1.0;
       });
 
-      // Всплывающий текст действия (например "PANNA!", "ГОЛ!")
+      // Всплывающий текст действия
       if (this.floatingText) {
         ctx.save();
         ctx.translate(this.floatingText.x, this.floatingText.y);
@@ -309,49 +665,41 @@
       ctx.save();
       ctx.translate(f.x + Math.sin(f.wobble * 8) * 4, f.y);
 
-      // Тень под фишкой
       ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
       ctx.beginPath();
       ctx.ellipse(0, f.radius + 2, f.radius * 0.9, 8, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Свечение ауры
       ctx.shadowColor = f.glow;
       ctx.shadowBlur = 18;
 
-      // Внешний ободок фишки
       ctx.fillStyle = f.color;
       ctx.beginPath();
       ctx.arc(0, 0, f.radius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Внутреннее тело фишки
       ctx.shadowBlur = 0;
       ctx.fillStyle = "#0f172a";
       ctx.beginPath();
       ctx.arc(0, 0, f.radius - 3, 0, Math.PI * 2);
       ctx.fill();
 
-      // Буква или OVR в центре
       ctx.fillStyle = f.color;
       ctx.font = "900 13px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(f.ovr, 0, 1);
 
-      // Корона над победителем
       if (f.isWinner) {
         ctx.font = "20px sans-serif";
         ctx.fillText("👑", 0, -f.radius - 14);
       }
 
-      // Звездочки оглушения при нокауте
       if (f.isKnockedOut) {
         ctx.font = "16px sans-serif";
         ctx.fillText("💫", 0, -f.radius - 12);
       }
 
-      // Плашка с именем бойца под фишкой
       ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
       ctx.strokeStyle = f.color;
       ctx.lineWidth = 1;
@@ -394,13 +742,19 @@
       };
     }
 
-    // Симуляция раунда 1х1
+    // Симуляция раунда 1х1 с аудио и комментатором
     async playRound(roundNum, data) {
       if (this.isSkipped) return;
       const delay = ms => new Promise(res => setTimeout(res, ms / this.speed));
 
-      const winner = data.winner; // 1, 2, or 0 (draw)
+      const winner = data.winner;
       const isKnockout = data.isKnockout;
+
+      // Стартовый свисток на раунд
+      if (roundNum === 1) {
+        FutsalAudio.playWhistle("kickoff");
+        FutsalAudio.commentate("kickoff");
+      }
 
       // 1. Сближение бойцов в центре коробки
       this.f1.targetX = this.width * 0.44;
@@ -412,70 +766,82 @@
 
       await delay(700);
 
-      // 2. Раскачка/Финты
+      // 2. Раскачка / финты
+      FutsalAudio.playKick();
       this.f1.wobble = 2.0;
       this.f2.wobble = 2.0;
       await delay(600);
 
       if (roundNum === 1) {
-        // Раунд 1: Попытка проброса между ног (Панна)
+        // Раунд 1: Панна
         if (winner === 1) {
-          // Боец 1 пробрасывает между ног Бойцу 2
+          FutsalAudio.playKick();
           this.ball.targetX = this.f2.x + 40;
           this.ball.targetY = this.f2.y;
           this.triggerParticles(this.f2.x, this.f2.y, "#f59e0b", 30);
           this.showActionText(isKnockout ? "👑 PANNA KNOCKOUT!" : "⚡ ПРОБРОС В ДОМИК!", this.width / 2, this.height * 0.35, "#f59e0b");
           this.f2.isKnockedOut = true;
           this.f1.isWinner = true;
+          FutsalAudio.playPannaFanfare();
+          FutsalAudio.commentate("panna_knockout", this.f1.fullName, true);
         } else if (winner === 2) {
-          // Боец 2 пробрасывает Бойцу 1
+          FutsalAudio.playKick();
           this.ball.targetX = this.f1.x - 40;
           this.ball.targetY = this.f1.y;
           this.triggerParticles(this.f1.x, this.f1.y, "#06b6d4", 30);
           this.showActionText(isKnockout ? "👑 PANNA KNOCKOUT!" : "⚡ ПРОБРОС В ДОМИК!", this.width / 2, this.height * 0.35, "#06b6d4");
           this.f1.isKnockedOut = true;
           this.f2.isWinner = true;
+          FutsalAudio.playPannaFanfare();
+          FutsalAudio.commentate("panna_knockout", this.f2.fullName, true);
         } else {
-          // Ничья: защитник перекрыл
+          FutsalAudio.playPostHit();
           this.ball.targetX = this.width / 2;
           this.ball.targetY = this.height * 0.35;
           this.showActionText("🛡️ БЛОК НОГАМИ!", this.width / 2, this.height * 0.35, "#94a3b8");
+          FutsalAudio.commentate("panna_draw");
         }
       } else if (roundNum === 2) {
         // Раунд 2: Удар по микро-воротам
+        FutsalAudio.playKick();
         if (winner === 1) {
-          // Удар в правые ворота
           this.ball.targetX = this.width - 24;
           this.ball.targetY = this.height / 2;
           this.triggerParticles(this.width - 24, this.height / 2, "#f59e0b", 25);
           this.showActionText("⚽ ГОЛ В МИКРО-ВОРОТА!", this.width / 2, this.height * 0.35, "#f59e0b");
+          FutsalAudio.playGoalCheer();
+          FutsalAudio.commentate("micro_goal", this.f1.fullName);
         } else if (winner === 2) {
-          // Удар в левые ворота
           this.ball.targetX = 24;
           this.ball.targetY = this.height / 2;
           this.triggerParticles(24, this.height / 2, "#06b6d4", 25);
           this.showActionText("⚽ ГОЛ В МИКРО-ВОРОТА!", this.width / 2, this.height * 0.35, "#06b6d4");
+          FutsalAudio.playGoalCheer();
+          FutsalAudio.commentate("micro_goal", this.f2.fullName);
         } else {
-          // Штанга
           this.ball.targetX = this.width - 26;
           this.ball.targetY = this.height / 2 - 35;
           this.showActionText("⚡ ЗВОНКАЯ ШТАНГА!", this.width / 2, this.height * 0.35, "#e2e8f0");
+          FutsalAudio.playPostHit();
         }
       } else {
-        // Раунд 3: Силовая борьба у борта коробки
+        // Раунд 3: Борьба у борта
         this.f1.targetY = 60;
         this.f2.targetY = 70;
         this.ball.targetY = 55;
+        FutsalAudio.playKick();
         await delay(500);
 
         if (winner === 1) {
           this.triggerParticles(this.f1.x, 60, "#f59e0b", 25);
           this.showActionText("💪 КОРПУС И ОТБОР!", this.width / 2, this.height * 0.35, "#f59e0b");
           this.f1.isWinner = true;
+          FutsalAudio.commentate("cage_wall");
         } else if (winner === 2) {
           this.triggerParticles(this.f2.x, 60, "#06b6d4", 25);
           this.showActionText("💪 КОРПУС И ОТБОР!", this.width / 2, this.height * 0.35, "#06b6d4");
           this.f2.isWinner = true;
+          FutsalAudio.commentate("cage_wall");
         } else {
           this.showActionText("🤝 БОЕВАЯ НИЧЬЯ У СЕТКИ!", this.width / 2, this.height * 0.35, "#94a3b8");
         }
@@ -607,13 +973,11 @@
 
       const rate = 0.08 * this.speed;
 
-      // Плавное движение игроков
       this.allPlayers.forEach(p => {
         p.x = lerp(p.x, p.targetX, rate);
         p.y = lerp(p.y, p.targetY, rate);
       });
 
-      // Плавное движение мяча
       const ballRate = (this.ball.highSpeed ? 0.16 : 0.1) * this.speed;
       this.ball.x = lerp(this.ball.x, this.ball.targetX, ballRate);
       this.ball.y = lerp(this.ball.y, this.ball.targetY, ballRate);
@@ -626,7 +990,6 @@
         if (this.ball.trail[i].alpha <= 0) this.ball.trail.splice(i, 1);
       }
 
-      // Частицы
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.x += p.vx * this.speed;
@@ -635,7 +998,6 @@
         if (p.alpha <= 0) this.particles.splice(i, 1);
       }
 
-      // Баннер
       if (this.floatingBanner) {
         this.floatingBanner.timer -= 0.02 * this.speed;
         if (this.floatingBanner.timer <= 0) this.floatingBanner = null;
@@ -650,7 +1012,7 @@
       ctx.save();
       ctx.scale(this.scaleX, this.scaleY);
 
-      // 1. Покрытие футзального паркета (глубокий изумрудно-синий паркет)
+      // Изумрудно-синий паркет
       const grad = ctx.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, "#064e3b");
       grad.addColorStop(0.5, "#047857");
@@ -658,7 +1020,7 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      // Текстура деревянных досок паркета
+      // Текстура досок паркета
       ctx.strokeStyle = "rgba(255, 255, 255, 0.035)";
       ctx.lineWidth = 1;
       for (let x = 0; x < w; x += 30) {
@@ -668,42 +1030,37 @@
         ctx.stroke();
       }
 
-      // Разметка футзальной площадки
+      // Разметка
       ctx.save();
       ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
       ctx.lineWidth = 2.5;
 
-      // Внешний прямоугольник
       ctx.strokeRect(30, 20, w - 60, h - 40);
 
-      // Центральная линия
       ctx.beginPath();
       ctx.moveTo(w / 2, 20);
       ctx.lineTo(w / 2, h - 20);
       ctx.stroke();
 
-      // Центральный круг (3 метра в масштабе)
       ctx.beginPath();
       ctx.arc(w / 2, h / 2, 60, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Центральная точка
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.arc(w / 2, h / 2, 4, 0, Math.PI * 2);
       ctx.fill();
 
-      // Левая вратарская зона (дуга 6 метров)
+      // 6-метровые вратарские зоны
       ctx.beginPath();
       ctx.arc(30, h / 2, 95, -Math.PI / 2, Math.PI / 2);
       ctx.stroke();
 
-      // Правая вратарская зона (дуга 6 метров)
       ctx.beginPath();
       ctx.arc(w - 30, h / 2, 95, Math.PI / 2, -Math.PI / 2);
       ctx.stroke();
 
-      // 6-метровые точки пенальти
+      // 6м пенальти
       ctx.beginPath();
       ctx.arc(125, h / 2, 3, 0, Math.PI * 2);
       ctx.fill();
@@ -712,23 +1069,19 @@
       ctx.arc(w - 125, h / 2, 3, 0, Math.PI * 2);
       ctx.fill();
 
-      // 10-метровые отметки ДАБЛ-ПЕНАЛЬТИ (за 6 фолов)
+      // 10м дабл-пенальти
       ctx.fillStyle = "#fbbf24";
       ctx.fillRect(190, h / 2 - 4, 3, 8);
       ctx.fillRect(w - 193, h / 2 - 4, 3, 8);
       ctx.restore();
 
-      // Левые ворота
+      // Ворота
       ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 3;
       ctx.strokeRect(10, h / 2 - 45, 20, 90);
       ctx.fillRect(10, h / 2 - 45, 20, 90);
 
-      // Правые ворота
-      ctx.fillStyle = "rgba(255, 255, 255, 0.2)";
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 3;
       ctx.strokeRect(w - 30, h / 2 - 45, 20, 90);
       ctx.fillRect(w - 30, h / 2 - 45, 20, 90);
 
@@ -771,7 +1124,7 @@
         ctx.globalAlpha = 1.0;
       });
 
-      // Баннер поверх поля
+      // Баннер
       if (this.floatingBanner) {
         ctx.save();
         ctx.fillStyle = "rgba(2, 6, 23, 0.9)";
@@ -801,37 +1154,31 @@
       ctx.save();
       ctx.translate(p.x, p.y);
 
-      // Тень
       ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
       ctx.beginPath();
       ctx.ellipse(0, p.radius + 2, p.radius * 0.85, 6, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Свечение ауры команды
       ctx.shadowColor = p.isFlying ? "#f43f5e" : p.glow;
       ctx.shadowBlur = 14;
 
-      // Ободок фишки
       ctx.fillStyle = p.isFlying ? "#f43f5e" : p.color;
       ctx.beginPath();
       ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Тело фишки
       ctx.shadowBlur = 0;
       ctx.fillStyle = p.isGK && !p.isFlying ? "#1e293b" : "#0f172a";
       ctx.beginPath();
       ctx.arc(0, 0, p.radius - 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Роль (GK, FIX, ALA, PIV)
       ctx.fillStyle = p.isFlying ? "#f43f5e" : p.color;
       ctx.font = "900 9px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(p.isFlying ? "5th" : p.role, 0, 0);
 
-      // Имя игрока под фишкой
       ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 0.8;
@@ -883,13 +1230,13 @@
       this.ball.highSpeed = false;
     }
 
-    // Симуляция игрового момента 5х5
+    // Симуляция игрового момента 5х5 с аудио и комментатором
     async playEvent(ev) {
       if (this.isSkipped) return;
       const delay = ms => new Promise(res => setTimeout(res, ms / this.speed));
 
       const type = ev.type;
-      const team = ev.team; // 1 or 2
+      const team = ev.team;
 
       if (type === "attack") {
         const attTeam = team === 1 ? this.t1Players : this.t2Players;
@@ -897,15 +1244,18 @@
         const targetGoalX = team === 1 ? 870 : 30;
 
         // Распасовка
+        FutsalAudio.playKick();
         this.ball.targetX = attTeam[2].x;
         this.ball.targetY = attTeam[2].y;
         await delay(450);
 
+        FutsalAudio.playKick();
         this.ball.targetX = attTeam[4].x;
         this.ball.targetY = attTeam[4].y;
         await delay(450);
 
         // Удар
+        FutsalAudio.playKick();
         this.ball.highSpeed = true;
         this.ball.targetX = targetGoalX;
         this.ball.targetY = 200 + Math.random() * 60;
@@ -913,29 +1263,35 @@
         await delay(500);
 
         // Сейв вратаря
+        FutsalAudio.playSave();
+        FutsalAudio.commentate("save");
         this.triggerConfetti(defGK.x, defGK.y, "#38bdf8");
         this.ball.targetX = targetGoalX + (team === 1 ? -40 : 40);
         this.ball.targetY = this.ball.targetY + (Math.random() > 0.5 ? 50 : -50);
         this.showBanner("🧤 СЕЙВ ВРАТАРЯ!", "Перевод на угловой", "#38bdf8");
         await delay(800);
 
-      } else if (type === "goal") {
+      } else if (type === "goal" || type === "clutch_goal") {
         const attTeam = team === 1 ? this.t1Players : this.t2Players;
         const targetGoalX = team === 1 ? 885 : 15;
         const scorer = attTeam[4];
 
         // Голевой пас на Пивота
+        FutsalAudio.playKick();
         this.ball.targetX = scorer.x;
         this.ball.targetY = scorer.y;
         await delay(450);
 
         // Удар в сетку ворот!
+        FutsalAudio.playKick();
         this.ball.highSpeed = true;
         this.ball.targetX = targetGoalX;
         this.ball.targetY = 215 + Math.random() * 30;
         await delay(400);
 
-        // Сетка сотрясается!
+        // Гол!
+        FutsalAudio.playGoalCheer();
+        FutsalAudio.commentate("goal", ev.scorer || scorer.name, true);
         this.triggerConfetti(targetGoalX, this.ball.targetY, team === 1 ? "#f59e0b" : "#06b6d4");
         scorer.celebrating = true;
         this.showBanner(`⚽ ГО-О-ОЛ! ${team === 1 ? '1' : '2'}!`, ev.scorer || scorer.name, team === 1 ? "#f59e0b" : "#06b6d4");
@@ -946,7 +1302,9 @@
         await delay(600);
 
       } else if (type === "foul") {
-        // Столкновение в центре
+        FutsalAudio.playWhistle("foul");
+        FutsalAudio.commentate("foul");
+
         this.t1Players[1].targetX = 430;
         this.t2Players[4].targetX = 460;
         this.ball.targetX = 445;
@@ -958,13 +1316,14 @@
         this.resetFormations();
 
       } else if (type === "double_penalty") {
-        // 10-метровый дабл-пенальти
+        FutsalAudio.playWhistle("foul");
+        FutsalAudio.commentate("double_penalty", ev.scorer);
+
         const shooter = team === 1 ? this.t1Players[4] : this.t2Players[4];
         const gk = team === 1 ? this.t2Players[0] : this.t1Players[0];
-        const spotX = team === 1 ? 707 : 193; // 10м отметка
+        const spotX = team === 1 ? 707 : 193;
         const goalX = team === 1 ? 885 : 15;
 
-        // Все расходятся
         this.allPlayers.forEach(p => {
           p.targetY = p.y < 230 ? 60 : 400;
         });
@@ -979,18 +1338,19 @@
         this.showBanner("🎯 10-МЕТРОВЫЙ ДАБЛ-ПЕНАЛЬТИ!", "Дуэль с вратарем без стенки!", "#fbbf24");
         await delay(1200);
 
-        // Разбег и удар
+        FutsalAudio.playKick();
         this.ball.highSpeed = true;
         this.ball.targetX = goalX;
         this.ball.targetY = 230;
         await delay(450);
 
+        FutsalAudio.playGoalCheer();
         this.triggerConfetti(goalX, 230, "#10b981");
         await delay(900);
         this.resetFormations();
 
-      } else if (type === "flying_gk") {
-        // Подключение 5-го полевого
+      } else if (type === "flying_gk" || type === "fifth_field") {
+        FutsalAudio.commentate("flying_gk");
         const flyingGK = team === 1 ? this.t1Players[0] : this.t2Players[0];
         flyingGK.isFlying = true;
         flyingGK.targetX = team === 1 ? 620 : 280;
@@ -1001,16 +1361,23 @@
 
       } else if (type === "save") {
         const defGK = team === 1 ? this.t2Players[0] : this.t1Players[0];
+        FutsalAudio.playSave();
+        FutsalAudio.commentate("save");
         this.triggerConfetti(defGK.x, defGK.y, "#38bdf8");
         this.showBanner("🧤 СЕЙВ ТАЙМА!", "Шпагат на ленточке ворот", "#38bdf8");
         await delay(900);
 
       } else if (type === "halftime") {
+        FutsalAudio.playWhistle("halftime");
+        FutsalAudio.commentate("halftime");
         this.showBanner("⏱️ ПЕРЕРЫВ!", "25 минут позади", "#94a3b8");
         this.resetFormations();
         await delay(900);
 
       } else if (type === "fulltime") {
+        FutsalAudio.playWhistle("fulltime");
+        FutsalAudio.playGoalCheer();
+        FutsalAudio.commentate("fulltime", "", true);
         this.showBanner("🏆 ФИНАЛЬНЫЙ СВИСТОК!", "Матч окончен!", "#10b981");
         await delay(1000);
       }
@@ -1069,6 +1436,34 @@
         sim.isSkipped = true;
         sim.speed = 10;
       }
+    },
+
+    toggleSound() {
+      const muted = FutsalAudio.toggleMute();
+      const soloBtn = document.getElementById("solo-sound-btn");
+      const teamBtn = document.getElementById("team-sound-btn");
+      const soloTxt = document.getElementById("solo-sound-text");
+      const teamTxt = document.getElementById("team-sound-text");
+
+      const iconClass = muted ? "fa-volume-xmark text-slate-500" : "fa-volume-high text-amber-400";
+      const iconTeamClass = muted ? "fa-volume-xmark text-slate-500" : "fa-volume-high text-emerald-400";
+      const txt = muted ? "Звук: ВЫКЛ" : "Звук: ВКЛ";
+
+      if (soloBtn && soloTxt) {
+        soloBtn.querySelector("i").className = `fa-solid ${iconClass}`;
+        soloTxt.innerText = txt;
+        soloBtn.classList.toggle("opacity-60", muted);
+      }
+      if (teamBtn && teamTxt) {
+        teamBtn.querySelector("i").className = `fa-solid ${iconTeamClass}`;
+        teamTxt.innerText = txt;
+        teamBtn.classList.toggle("opacity-60", muted);
+      }
+      return !muted;
     }
   };
+
+  // Global helper
+  window.toggleDuelSound = () => window.Futsal2D.toggleSound();
+
 })();
