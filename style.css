@@ -105,3 +105,21 @@
 .duel-round-card {
   animation: roundSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* Гарантия идеального отображения и отсутствия вылетов селектов в дуэлях */
+#battle-mode-solo-section select,
+#battle-mode-team-section select {
+  max-width: 100% !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  text-overflow: ellipsis !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+}
+
+#battle-mode-solo-section select option,
+#battle-mode-team-section select option {
+  background: #0f172a;
+  color: #f8fafc;
+}
