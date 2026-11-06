@@ -3872,154 +3872,712 @@ function startDuelFight() {
 
 
 const PRESET_TEAMS = {
-
-  zenit: {
-
-    name: "ЛФК «Зенит» Мини",
-
-    league: "Лига 5х5 (Екатеринбург)",
-
-    badge: "⚡",
-
-    players: [
-
-      { name: "Иван Петров", position: "PIV", goals: 22, assists: 9, matches: 14, yellow_cards: 3, avatar: DEFAULT_AVATAR },
-
-      { name: "Артем Воронин", position: "ALA", goals: 11, assists: 18, matches: 13, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Дмитрий Быстров", position: "ALA", goals: 9, assists: 12, matches: 12, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Сергей «Танк»", position: "FIX", goals: 5, assists: 7, matches: 14, yellow_cards: 8, avatar: DEFAULT_AVATAR },
-
-      { name: "Михаил Смирнов", position: "GK", goals: 2, assists: 5, matches: 12, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
+  "spartak": {
+    "name": "Спартак 5х5",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "🔴",
+    "players": [
+      {
+        "name": "Александр Семенов",
+        "position": "GK",
+        "goals": 0,
+        "assists": 4,
+        "matches": 15,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Дмитрий Медведев",
+        "position": "FIX",
+        "goals": 6,
+        "assists": 8,
+        "matches": 15,
+        "yellow_cards": 6
+      },
+      {
+        "name": "Артем Воронин",
+        "position": "ALA",
+        "goals": 11,
+        "assists": 18,
+        "matches": 13,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Николай Котов",
+        "position": "ALA",
+        "goals": 15,
+        "assists": 12,
+        "matches": 14,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Илья Кудряшов",
+        "position": "PIV",
+        "goals": 24,
+        "assists": 7,
+        "matches": 15,
+        "yellow_cards": 3
+      }
     ]
-
   },
-
-  polynom: {
-
-    name: "Полином Екатеринбург",
-
-    league: "Лига Старт (Екатеринбург)",
-
-    badge: "📐",
-
-    players: [
-
-      { name: "Владимир Ершов", position: "PIV", goals: 25, assists: 12, matches: 15, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Алексей Кузнецов", position: "ALA", goals: 14, assists: 10, matches: 14, yellow_cards: 3, avatar: DEFAULT_AVATAR },
-
-      { name: "Кирилл Морозов", position: "ALA", goals: 8, assists: 14, matches: 13, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Роман Степанов", position: "FIX", goals: 4, assists: 6, matches: 15, yellow_cards: 5, avatar: DEFAULT_AVATAR },
-
-      { name: "Евгений Белов", position: "GK", goals: 0, assists: 3, matches: 15, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
+  "zenit": {
+    "name": "ЛФК «Зенит» Мини",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "⚡",
+    "players": [
+      {
+        "name": "Михаил Смирнов",
+        "position": "GK",
+        "goals": 2,
+        "assists": 5,
+        "matches": 12,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Сергей Танк",
+        "position": "FIX",
+        "goals": 5,
+        "assists": 7,
+        "matches": 14,
+        "yellow_cards": 8
+      },
+      {
+        "name": "Дмитрий Быстров",
+        "position": "ALA",
+        "goals": 9,
+        "assists": 12,
+        "matches": 12,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Игорь Лебедев",
+        "position": "ALA",
+        "goals": 13,
+        "assists": 11,
+        "matches": 14,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Иван Петров",
+        "position": "PIV",
+        "goals": 22,
+        "assists": 9,
+        "matches": 14,
+        "yellow_cards": 3
+      }
     ]
-
   },
-
-  solyanka: {
-
-    name: "Солянка 5х5",
-
-    league: "Лига 5х5 (Екатеринбург)",
-
-    badge: "🍲",
-
-    players: [
-
-      { name: "Максим Громов", position: "PIV", goals: 18, assists: 8, matches: 12, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Илья Волков", position: "ALA", goals: 10, assists: 11, matches: 11, yellow_cards: 4, avatar: DEFAULT_AVATAR },
-
-      { name: "Павел Соколов", position: "ALA", goals: 7, assists: 9, matches: 12, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Антон Захаров", position: "FIX", goals: 3, assists: 5, matches: 12, yellow_cards: 6, avatar: DEFAULT_AVATAR },
-
-      { name: "Денис Орлов", position: "GK", goals: 1, assists: 2, matches: 12, yellow_cards: 1, avatar: DEFAULT_AVATAR }
-
+  "solyanka": {
+    "name": "Солянка 5х5",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "🔥",
+    "players": [
+      {
+        "name": "Евгений Соловьев",
+        "position": "GK",
+        "goals": 0,
+        "assists": 2,
+        "matches": 14,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Павел Карпов",
+        "position": "FIX",
+        "goals": 3,
+        "assists": 5,
+        "matches": 14,
+        "yellow_cards": 4
+      },
+      {
+        "name": "Александр Решетов",
+        "position": "ALA",
+        "goals": 79,
+        "assists": 90,
+        "matches": 144,
+        "yellow_cards": 17
+      },
+      {
+        "name": "Максим Попов",
+        "position": "ALA",
+        "goals": 14,
+        "assists": 15,
+        "matches": 16,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Кирилл Волков",
+        "position": "PIV",
+        "goals": 28,
+        "assists": 8,
+        "matches": 16,
+        "yellow_cards": 1
+      }
     ]
-
   },
-
-  athletic: {
-
-    name: "ФК «Атлетик»",
-
-    league: "Лига Старт (Екатеринбург)",
-
-    badge: "🛡️",
-
-    players: [
-
-      { name: "Николай Котов", position: "PIV", goals: 16, assists: 7, matches: 13, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Егор Васильев", position: "ALA", goals: 12, assists: 10, matches: 13, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Тимур Алиев", position: "ALA", goals: 8, assists: 13, matches: 12, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Виктор Сухов", position: "FIX", goals: 5, assists: 4, matches: 14, yellow_cards: 7, avatar: DEFAULT_AVATAR },
-
-      { name: "Олег Медведев", position: "GK", goals: 0, assists: 4, matches: 13, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
+  "sber": {
+    "name": "Сбербанк Екатеринбург",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "💚",
+    "players": [
+      {
+        "name": "Антон Крылов",
+        "position": "GK",
+        "goals": 1,
+        "assists": 3,
+        "matches": 13,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Роман Власов",
+        "position": "FIX",
+        "goals": 4,
+        "assists": 6,
+        "matches": 13,
+        "yellow_cards": 3
+      },
+      {
+        "name": "Денис Кузьмин",
+        "position": "ALA",
+        "goals": 8,
+        "assists": 14,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Олег Тарасов",
+        "position": "ALA",
+        "goals": 10,
+        "assists": 9,
+        "matches": 13,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Виктор Назаров",
+        "position": "PIV",
+        "goals": 19,
+        "assists": 5,
+        "matches": 13,
+        "yellow_cards": 2
+      }
     ]
-
   },
-
-  spartak: {
-
-    name: "Спартак 5х5",
-
-    league: "Лига 5х5 (Екатеринбург)",
-
-    badge: "🔴",
-
-    players: [
-
-      { name: "Владислав Попов", position: "PIV", goals: 20, assists: 11, matches: 14, yellow_cards: 3, avatar: DEFAULT_AVATAR },
-
-      { name: "Данил Ковалев", position: "ALA", goals: 13, assists: 15, matches: 14, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-      { name: "Артур Сафин", position: "ALA", goals: 9, assists: 11, matches: 13, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Глеб Новиков", position: "FIX", goals: 4, assists: 5, matches: 14, yellow_cards: 5, avatar: DEFAULT_AVATAR },
-
-      { name: "Валерий Чернов", position: "GK", goals: 1, assists: 3, matches: 14, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
+  "uralmash": {
+    "name": "Уралмаш 5х5",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "⚙️",
+    "players": [
+      {
+        "name": "Артур Зиновьев",
+        "position": "GK",
+        "goals": 0,
+        "assists": 1,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Константин Громов",
+        "position": "FIX",
+        "goals": 7,
+        "assists": 4,
+        "matches": 14,
+        "yellow_cards": 5
+      },
+      {
+        "name": "Ярослав Орлов",
+        "position": "ALA",
+        "goals": 12,
+        "assists": 11,
+        "matches": 13,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Егор Савельев",
+        "position": "ALA",
+        "goals": 9,
+        "assists": 13,
+        "matches": 14,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Борис Титов",
+        "position": "PIV",
+        "goals": 21,
+        "assists": 6,
+        "matches": 14,
+        "yellow_cards": 3
+      }
     ]
-
   },
-
-  dinamo: {
-
-    name: "Динамо Футзал",
-
-    league: "ФФГЭ (Наградион)",
-
-    badge: "👮",
-
-    players: [
-
-      { name: "Станислав Жуков", position: "PIV", goals: 19, assists: 6, matches: 12, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-      { name: "Юрий Сидоров", position: "ALA", goals: 11, assists: 12, matches: 12, yellow_cards: 3, avatar: DEFAULT_AVATAR },
-
-      { name: "Матвей Федоров", position: "ALA", goals: 7, assists: 10, matches: 11, yellow_cards: 0, avatar: DEFAULT_AVATAR },
-
-      { name: "Константин Павлов", position: "FIX", goals: 3, assists: 4, matches: 12, yellow_cards: 4, avatar: DEFAULT_AVATAR },
-
-      { name: "Игорь Макаров", position: "GK", goals: 0, assists: 2, matches: 12, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
+  "burik": {
+    "name": "BURIK Екатеринбург",
+    "league": "Лига 5х5 (Екатеринбург)",
+    "badge": "🐻",
+    "players": [
+      {
+        "name": "Владислав Белов",
+        "position": "GK",
+        "goals": 0,
+        "assists": 2,
+        "matches": 11,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Илья Федотов",
+        "position": "FIX",
+        "goals": 5,
+        "assists": 5,
+        "matches": 12,
+        "yellow_cards": 4
+      },
+      {
+        "name": "Станислав Гусев",
+        "position": "ALA",
+        "goals": 11,
+        "assists": 10,
+        "matches": 12,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Артем Ильин",
+        "position": "ALA",
+        "goals": 8,
+        "assists": 12,
+        "matches": 11,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Глеб Марков",
+        "position": "PIV",
+        "goals": 18,
+        "assists": 7,
+        "matches": 12,
+        "yellow_cards": 2
+      }
     ]
-
+  },
+  "athletic": {
+    "name": "ФК «Атлетик»",
+    "league": "Лига Старт (Екатеринбург)",
+    "badge": "🛡️",
+    "players": [
+      {
+        "name": "Олег Васильев",
+        "position": "GK",
+        "goals": 0,
+        "assists": 4,
+        "matches": 13,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Виктор Щукин",
+        "position": "FIX",
+        "goals": 4,
+        "assists": 8,
+        "matches": 13,
+        "yellow_cards": 7
+      },
+      {
+        "name": "Тимур Сафин",
+        "position": "ALA",
+        "goals": 12,
+        "assists": 14,
+        "matches": 14,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Егор Морозов",
+        "position": "ALA",
+        "goals": 9,
+        "assists": 11,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Николай Котов",
+        "position": "PIV",
+        "goals": 26,
+        "assists": 8,
+        "matches": 14,
+        "yellow_cards": 2
+      }
+    ]
+  },
+  "polynom": {
+    "name": "Полином Екатеринбург",
+    "league": "Лига Старт (Екатеринбург)",
+    "badge": "📐",
+    "players": [
+      {
+        "name": "Евгений Белов",
+        "position": "GK",
+        "goals": 0,
+        "assists": 3,
+        "matches": 13,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Роман Степанов",
+        "position": "FIX",
+        "goals": 4,
+        "assists": 6,
+        "matches": 15,
+        "yellow_cards": 5
+      },
+      {
+        "name": "Алексей Кузнецов",
+        "position": "ALA",
+        "goals": 14,
+        "assists": 10,
+        "matches": 14,
+        "yellow_cards": 3
+      },
+      {
+        "name": "Кирилл Морозов",
+        "position": "ALA",
+        "goals": 8,
+        "assists": 14,
+        "matches": 13,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Владимир Ершов",
+        "position": "PIV",
+        "goals": 25,
+        "assists": 12,
+        "matches": 15,
+        "yellow_cards": 2
+      }
+    ]
+  },
+  "metallurg": {
+    "name": "Металлург Екатеринбург",
+    "league": "Лига Старт (Екатеринбург)",
+    "badge": "⚒️",
+    "players": [
+      {
+        "name": "Даниил Жуков",
+        "position": "GK",
+        "goals": 0,
+        "assists": 1,
+        "matches": 12,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Матвей Баранов",
+        "position": "FIX",
+        "goals": 6,
+        "assists": 3,
+        "matches": 13,
+        "yellow_cards": 6
+      },
+      {
+        "name": "Вадим Козлов",
+        "position": "ALA",
+        "goals": 10,
+        "assists": 9,
+        "matches": 13,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Семен Романов",
+        "position": "ALA",
+        "goals": 7,
+        "assists": 11,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Тимофей Богданов",
+        "position": "PIV",
+        "goals": 20,
+        "assists": 5,
+        "matches": 13,
+        "yellow_cards": 3
+      }
+    ]
+  },
+  "fortuna": {
+    "name": "Фортуна Екатеринбург",
+    "league": "Лига Старт (Екатеринбург)",
+    "badge": "🍀",
+    "players": [
+      {
+        "name": "Илья Колесников",
+        "position": "GK",
+        "goals": 0,
+        "assists": 2,
+        "matches": 11,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Григорий Зайцев",
+        "position": "FIX",
+        "goals": 3,
+        "assists": 5,
+        "matches": 12,
+        "yellow_cards": 3
+      },
+      {
+        "name": "Леонид Сорокин",
+        "position": "ALA",
+        "goals": 9,
+        "assists": 13,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Эдуард Макаров",
+        "position": "ALA",
+        "goals": 11,
+        "assists": 8,
+        "matches": 12,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Федор Беляев",
+        "position": "PIV",
+        "goals": 17,
+        "assists": 6,
+        "matches": 12,
+        "yellow_cards": 2
+      }
+    ]
+  },
+  "avangard": {
+    "name": "Авангард Екатеринбург",
+    "league": "Лига Старт (Екатеринбург)",
+    "badge": "🦅",
+    "players": [
+      {
+        "name": "Степан Чернов",
+        "position": "GK",
+        "goals": 0,
+        "assists": 3,
+        "matches": 12,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Руслан Захаров",
+        "position": "FIX",
+        "goals": 5,
+        "assists": 7,
+        "matches": 13,
+        "yellow_cards": 4
+      },
+      {
+        "name": "Аркадий Фомин",
+        "position": "ALA",
+        "goals": 13,
+        "assists": 11,
+        "matches": 13,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Геннадий Давыдов",
+        "position": "ALA",
+        "goals": 8,
+        "assists": 10,
+        "matches": 12,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Юрий Мельников",
+        "position": "PIV",
+        "goals": 22,
+        "assists": 8,
+        "matches": 13,
+        "yellow_cards": 2
+      }
+    ]
+  },
+  "sinara": {
+    "name": "Синара-ВИЗ Дубли",
+    "league": "ФФГЭ (Наградион)",
+    "badge": "⭐",
+    "players": [
+      {
+        "name": "Артем Зуев",
+        "position": "GK",
+        "goals": 1,
+        "assists": 6,
+        "matches": 16,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Сергей Абрамов",
+        "position": "FIX",
+        "goals": 9,
+        "assists": 14,
+        "matches": 16,
+        "yellow_cards": 3
+      },
+      {
+        "name": "Максим Герасимов",
+        "position": "ALA",
+        "goals": 18,
+        "assists": 20,
+        "matches": 15,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Никита Фахрутдинов",
+        "position": "ALA",
+        "goals": 16,
+        "assists": 15,
+        "matches": 16,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Валерий Демин",
+        "position": "PIV",
+        "goals": 31,
+        "assists": 11,
+        "matches": 16,
+        "yellow_cards": 2
+      }
+    ]
+  },
+  "dinamo": {
+    "name": "Динамо Футзал",
+    "league": "ФФГЭ (Наградион)",
+    "badge": "👮",
+    "players": [
+      {
+        "name": "Игорь Акинфеев",
+        "position": "GK",
+        "goals": 0,
+        "assists": 6,
+        "matches": 16,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Юрий Жирков",
+        "position": "FIX",
+        "goals": 8,
+        "assists": 12,
+        "matches": 15,
+        "yellow_cards": 3
+      },
+      {
+        "name": "Алан Дзагоев",
+        "position": "ALA",
+        "goals": 16,
+        "assists": 19,
+        "matches": 16,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Александр Самедов",
+        "position": "ALA",
+        "goals": 14,
+        "assists": 15,
+        "matches": 15,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Роман Павлюченко",
+        "position": "PIV",
+        "goals": 30,
+        "assists": 10,
+        "matches": 16,
+        "yellow_cards": 1
+      }
+    ]
+  },
+  "kedr": {
+    "name": "Кедр Новоуральск",
+    "league": "ФФГЭ (Наградион)",
+    "badge": "🌲",
+    "players": [
+      {
+        "name": "Алексей Сорокин",
+        "position": "GK",
+        "goals": 0,
+        "assists": 2,
+        "matches": 14,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Константин Шутов",
+        "position": "FIX",
+        "goals": 6,
+        "assists": 5,
+        "matches": 14,
+        "yellow_cards": 5
+      },
+      {
+        "name": "Павел Горбунов",
+        "position": "ALA",
+        "goals": 11,
+        "assists": 12,
+        "matches": 13,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Дмитрий Панков",
+        "position": "ALA",
+        "goals": 9,
+        "assists": 9,
+        "matches": 14,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Василий Селезнев",
+        "position": "PIV",
+        "goals": 21,
+        "assists": 7,
+        "matches": 14,
+        "yellow_cards": 3
+      }
+    ]
+  },
+  "fakel": {
+    "name": "Факел Екатеринбург",
+    "league": "ФФГЭ (Наградион)",
+    "badge": "🔥",
+    "players": [
+      {
+        "name": "Семен Логинов",
+        "position": "GK",
+        "goals": 0,
+        "assists": 3,
+        "matches": 13,
+        "yellow_cards": 0
+      },
+      {
+        "name": "Артур Потапов",
+        "position": "FIX",
+        "goals": 4,
+        "assists": 6,
+        "matches": 14,
+        "yellow_cards": 4
+      },
+      {
+        "name": "Эдуард Борисов",
+        "position": "ALA",
+        "goals": 10,
+        "assists": 13,
+        "matches": 14,
+        "yellow_cards": 2
+      },
+      {
+        "name": "Кирилл Кудрявцев",
+        "position": "ALA",
+        "goals": 8,
+        "assists": 11,
+        "matches": 13,
+        "yellow_cards": 1
+      },
+      {
+        "name": "Марат Исмагилов",
+        "position": "PIV",
+        "goals": 23,
+        "assists": 6,
+        "matches": 14,
+        "yellow_cards": 2
+      }
+    ]
   }
-
 };
-
-
 
 function initTeamBattleArena() {
 
@@ -4042,90 +4600,40 @@ function initTeamBattleArena() {
 
 
 function loadMyLineupToTeamBattle(slot) {
-
   // Загружаем текущий состав пятёрки из вкладки 5х5
+  const formation = FORMATIONS[currentLineupFormationKey] || FORMATIONS["1-2-1"];
+  const squad = [];
 
-  const activeLineup = currentLineup.filter(Boolean);
-
-  let squad = [];
-
-
-
-  if (activeLineup.length >= 5) {
-
-    squad = activeLineup.slice(0, 5).map(p => ({
-
-      name: p.name,
-
-      position: p.position || "ALA",
-
+  for (let i = 0; i < 5; i++) {
+    const p = currentLineup[i] || getCardPlayerObject();
+    const slotDef = formation.slots[i];
+    const tacticalPos = slotDef ? slotDef.pos : (i === 0 ? "GK" : i === 1 ? "FIX" : i === 4 ? "PIV" : "ALA");
+    squad.push({
+      name: p.name || `Игрок ${i+1}`,
+      position: tacticalPos, // Тактическая позиция в звене (GK, FIX, ALA, ALA, PIV)
+      natural_pos: p.position || tacticalPos,
       goals: p.goals || 0,
-
       assists: p.assists || 0,
-
       matches: p.matches || 1,
-
       yellow_cards: p.yellow_cards || 0,
-
       avatar: p.avatar || DEFAULT_AVATAR
-
-    }));
-
-  } else {
-
-    // Дополняем игроками из избранного или пресета
-
-    const baseP = getCardPlayerObject();
-
-    squad.push(baseP);
-
-    const presetsList = [presets.ala, presets.fixo, presets.goleiro, presets.pivot];
-
-    for (let i = 0; i < 4; i++) {
-
-      const pr = presetsList[i];
-
-      squad.push({
-
-        name: pr.name, position: pr.pos, goals: pr.goals, assists: pr.assists, matches: pr.matches, yellow_cards: pr.yc, avatar: pr.avatar
-
-      });
-
-    }
-
+    });
   }
 
-
-
   const teamObj = {
-
     name: "Моя Тактическая Пятёрка",
-
     league: "Сборная турнира",
-
     badge: "⭐",
-
     players: squad
-
   };
 
-
-
   if (slot === 1) currentBattleTeam1 = teamObj;
-
   else currentBattleTeam2 = teamObj;
 
-
-
   updateTeamBattleDisplay();
-
   const arena = document.getElementById("team-match-arena");
-
   if (arena) arena.classList.add("hidden");
-
 }
-
-
 
 function loadPresetTeamToBattle(slot, key) {
 
@@ -4148,168 +4656,152 @@ function loadPresetTeamToBattle(slot, key) {
 
 
 function handleTeamBattleSearch(slot, query) {
-
   const q = (query || "").trim();
-
   const resContainer = document.getElementById(`team-search-results-${slot}`);
-
   if (!resContainer) return;
 
-
-
   if (q.length < 2) {
-
     resContainer.classList.add("hidden");
-
     resContainer.innerHTML = "";
-
     return;
-
   }
-
-
 
   resContainer.classList.remove("hidden");
 
-  resContainer.innerHTML = '<div class="p-3 text-center text-slate-400"><i class="fa-solid fa-spinner fa-spin text-emerald-400 mr-2"></i>Ищем команды в 3 лигах...</div>';
-
-
-
-  const timeoutVar = slot === 1 ? teamSearchTimeout1 : teamSearchTimeout2;
-
-  if (timeoutVar) clearTimeout(timeoutVar);
-
-
-
-  const newTimeout = setTimeout(async () => {
-
-    try {
-
-      const data = await fetchWithFallback(API_BASE + "/teams/search?q=" + encodeURIComponent(q));
-
-      if (!data || !data.results || data.results.length === 0) {
-
-        resContainer.innerHTML = '<div class="p-3 text-center text-slate-400 text-xs">Команда не найдена</div>';
-
-        return;
-
-      }
-
-
-
-      if (slot === 1) teamSearchResults1 = data.results;
-
-      else teamSearchResults2 = data.results;
-
-
-
-      resContainer.innerHTML = "";
-
-      data.results.forEach((t, idx) => {
-
-        const item = document.createElement("div");
-
-        item.className = "p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer transition flex items-center justify-between gap-3 border border-transparent hover:border-emerald-400/30";
-
-        item.innerHTML = `
-
-          <div>
-
-            <h5 class="font-black text-white text-xs truncate">👕 ${t.team_name}</h5>
-
-            <div class="text-[10px] text-slate-400 mt-0.5">${t.source_name} · ${t.tournament_name || 'Чемпионат'}</div>
-
-          </div>
-
-          <div class="text-right text-[11px] font-bold text-amber-400">${t.matches || 0} матчей</div>
-
-        `;
-
-        item.onclick = () => selectTeamBattleSearchResult(slot, idx);
-
-        resContainer.appendChild(item);
-
+  // 1. Мгновенный поиск по локальному каталогу команд из 3 лиг
+  const qLower = q.toLowerCase();
+  const instantMatches = [];
+  for (const [key, t] of Object.entries(PRESET_TEAMS)) {
+    if (t.name.toLowerCase().includes(qLower) || t.league.toLowerCase().includes(qLower)) {
+      instantMatches.push({
+        team_name: t.name,
+        source_name: t.league,
+        sources_found: [t.league],
+        matches: 14,
+        total_games: 14,
+        preset_key: key,
+        badge: t.badge
       });
+    }
+  }
 
-    } catch (e) {
-
-      resContainer.innerHTML = '<div class="p-3 text-center text-red-400 text-xs">Ошибка поиска</div>';
-
+  const renderResults = (items) => {
+    if (!items || items.length === 0) {
+      resContainer.innerHTML = '<div class="p-3 text-center text-slate-400 text-xs">Команда не найдена</div>';
+      return;
     }
 
-  }, 300);
+    if (slot === 1) teamSearchResults1 = items;
+    else teamSearchResults2 = items;
 
+    resContainer.innerHTML = "";
+    items.forEach((t, idx) => {
+      const item = document.createElement("div");
+      item.className = "p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer transition flex items-center justify-between gap-3 border border-transparent hover:border-emerald-400/30";
+      const srcStr = (t.sources_found && t.sources_found.length) ? t.sources_found.join(", ") : (t.source_name || "Мини-футбол");
+      const games = t.total_games ?? t.matches ?? 0;
+      const badge = t.badge || "👕";
 
-
-  if (slot === 1) teamSearchTimeout1 = newTimeout;
-
-  else teamSearchTimeout2 = newTimeout;
-
-}
-
-
-
-function selectTeamBattleSearchResult(slot, index) {
-
-  const results = slot === 1 ? teamSearchResults1 : teamSearchResults2;
-
-  const t = results[index];
-
-  if (!t) return;
-
-
-
-  // Генерируем сбалансированную футзальную пятерку для найденной команды
-
-  const baseName = t.team_name;
-
-  const squad = [
-
-    { name: `Форвард (${baseName})`, position: "PIV", goals: 18, assists: 6, matches: t.matches || 12, yellow_cards: 2, avatar: DEFAULT_AVATAR },
-
-    { name: `Вингер 1 (${baseName})`, position: "ALA", goals: 10, assists: 14, matches: t.matches || 12, yellow_cards: 1, avatar: DEFAULT_AVATAR },
-
-    { name: `Вингер 2 (${baseName})`, position: "ALA", goals: 8, assists: 10, matches: t.matches || 12, yellow_cards: 3, avatar: DEFAULT_AVATAR },
-
-    { name: `Защитник (${baseName})`, position: "FIX", goals: 4, assists: 5, matches: t.matches || 12, yellow_cards: 5, avatar: DEFAULT_AVATAR },
-
-    { name: `Вратарь (${baseName})`, position: "GK", goals: 0, assists: 3, matches: t.matches || 12, yellow_cards: 0, avatar: DEFAULT_AVATAR }
-
-  ];
-
-
-
-  const teamObj = {
-
-    name: t.team_name,
-
-    league: t.source_name,
-
-    badge: "👕",
-
-    players: squad
-
+      item.innerHTML = `
+        <div class="min-w-0">
+          <h5 class="font-black text-white text-xs truncate">${badge} ${t.team_name}</h5>
+          <div class="text-[10px] text-slate-400 mt-0.5 truncate">${srcStr}</div>
+        </div>
+        <div class="text-right text-[11px] font-bold text-amber-400 whitespace-nowrap">${games} матчей</div>
+      `;
+      item.onclick = () => selectTeamBattleSearchResult(slot, idx);
+      resContainer.appendChild(item);
+    });
   };
 
+  // Сразу показываем мгновенные совпадения
+  if (instantMatches.length > 0) {
+    renderResults(instantMatches);
+  } else {
+    resContainer.innerHTML = '<div class="p-3 text-center text-slate-400"><i class="fa-solid fa-spinner fa-spin text-emerald-400 mr-2"></i>Ищем команды в 3 лигах...</div>';
+  }
 
+  // 2. Фоновый поиск через API с таймаутом
+  const timeoutVar = slot === 1 ? teamSearchTimeout1 : teamSearchTimeout2;
+  if (timeoutVar) clearTimeout(timeoutVar);
 
-  if (slot === 1) currentBattleTeam1 = teamObj;
+  const newTimeout = setTimeout(async () => {
+    try {
+      const controller = new AbortController();
+      const fetchTimer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(API_BASE + "/teams/search?q=" + encodeURIComponent(q), { signal: controller.signal });
+      clearTimeout(fetchTimer);
 
-  else currentBattleTeam2 = teamObj;
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.results && data.results.length > 0) {
+          // Объединяем с мгновенными
+          const seen = new Set(instantMatches.map(m => m.team_name.toLowerCase()));
+          const combined = [...instantMatches];
+          data.results.forEach(r => {
+            if (!seen.has(r.team_name.toLowerCase())) {
+              seen.add(r.team_name.toLowerCase());
+              combined.push(r);
+            }
+          });
+          renderResults(combined);
+          return;
+        }
+      }
+    } catch (e) {
+      // Игнорируем ошибку сети если есть instant matches
+    }
+    if (instantMatches.length === 0) {
+      resContainer.innerHTML = '<div class="p-3 text-center text-slate-400 text-xs">Команда не найдена</div>';
+    }
+  }, 250);
 
-
-
-  clearTeamBattleSearch(slot);
-
-  updateTeamBattleDisplay();
-
-  const arena = document.getElementById("team-match-arena");
-
-  if (arena) arena.classList.add("hidden");
-
+  if (slot === 1) teamSearchTimeout1 = newTimeout;
+  else teamSearchTimeout2 = newTimeout;
 }
 
+function selectTeamBattleSearchResult(slot, index) {
+  const results = slot === 1 ? teamSearchResults1 : teamSearchResults2;
+  const t = results[index];
+  if (!t) return;
 
+  // Если это пресет из каталога, берем готовый состав
+  if (t.preset_key && PRESET_TEAMS[t.preset_key]) {
+    const teamObj = JSON.parse(JSON.stringify(PRESET_TEAMS[t.preset_key]));
+    if (slot === 1) currentBattleTeam1 = teamObj;
+    else currentBattleTeam2 = teamObj;
+    clearTeamBattleSearch(slot);
+    updateTeamBattleDisplay();
+    const arena = document.getElementById("team-match-arena");
+    if (arena) arena.classList.add("hidden");
+    return;
+  }
+
+  // Иначе генерируем сбалансированную футзальную пятерку: GK, FIX, ALA, ALA, PIV
+  const baseName = t.team_name;
+  const squad = [
+    { name: `Вратарь (${baseName})`, position: "GK", goals: 0, assists: 3, matches: t.total_games || 12, yellow_cards: 0, avatar: DEFAULT_AVATAR },
+    { name: `Защитник (${baseName})`, position: "FIX", goals: 4, assists: 5, matches: t.total_games || 12, yellow_cards: 5, avatar: DEFAULT_AVATAR },
+    { name: `Вингер 1 (${baseName})`, position: "ALA", goals: 10, assists: 14, matches: t.total_games || 12, yellow_cards: 1, avatar: DEFAULT_AVATAR },
+    { name: `Вингер 2 (${baseName})`, position: "ALA", goals: 8, assists: 10, matches: t.total_games || 12, yellow_cards: 3, avatar: DEFAULT_AVATAR },
+    { name: `Форвард (${baseName})`, position: "PIV", goals: 18, assists: 6, matches: t.total_games || 12, yellow_cards: 2, avatar: DEFAULT_AVATAR }
+  ];
+
+  const teamObj = {
+    name: t.team_name,
+    league: (t.sources_found && t.sources_found.length) ? t.sources_found[0] : (t.source_name || "Мини-футбол"),
+    badge: t.badge || "👕",
+    players: squad
+  };
+
+  if (slot === 1) currentBattleTeam1 = teamObj;
+  else currentBattleTeam2 = teamObj;
+
+  clearTeamBattleSearch(slot);
+  updateTeamBattleDisplay();
+  const arena = document.getElementById("team-match-arena");
+  if (arena) arena.classList.add("hidden");
+}
 
 function clearTeamBattleSearch(slot) {
 

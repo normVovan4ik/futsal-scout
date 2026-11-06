@@ -426,8 +426,8 @@
       };
 
       this.f2 = {
-        name: p2.name.split(" ")[0],
-        fullName: p2.name,
+        name: (p2?.name || "Дуэлянт 2").split(" ")[0],
+        fullName: p2?.name || "Дуэлянт 2",
         color: "#06b6d4",
         glow: "rgba(6, 182, 212, 0.6)",
         x: this.width * 0.68,
@@ -463,16 +463,30 @@
       this.startLoop();
     }
 
+    checkResize() {
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        if (Math.abs(rect.width - this.lastWidth) > 1 || Math.abs(rect.height - this.lastHeight) > 1) {
+          this.resize();
+        }
+      }
+    }
+
     resize() {
       if (!this.canvas) return;
       const rect = this.canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      this.canvas.width = (rect.width || 800) * dpr;
-      this.canvas.height = (rect.height || 450) * dpr;
+      const w = rect.width > 0 ? rect.width : 800;
+      const h = rect.height > 0 ? rect.height : 450;
+      this.lastWidth = rect.width;
+      this.lastHeight = rect.height;
+      this.canvas.width = w * dpr;
+      this.canvas.height = h * dpr;
       this.ctx.resetTransform();
       this.ctx.scale(dpr, dpr);
-      this.scaleX = (rect.width || 800) / this.width;
-      this.scaleY = (rect.height || 450) / this.height;
+      this.scaleX = w / this.width;
+      this.scaleY = h / this.height;
     }
 
     startLoop() {
@@ -489,6 +503,7 @@
     }
 
     update() {
+      this.checkResize();
       if (this.isPaused) return;
 
       const rate = 0.08 * this.speed;
@@ -879,15 +894,20 @@
 
       this.width = 900;
       this.height = 460;
+      this.lastWidth = 0;
+      this.lastHeight = 0;
       this.resize();
 
-      // Создаем 5 игроков команды 1 (Золотые, слева направо)
+      const roles1 = this.extractRoles(team1?.players, "T1");
+      const roles2 = this.extractRoles(team2?.players, "T2");
+
+      // 5 игроков команды 1 (Золотые, слева направо: GK x:70, FIX x:210, ALA x:330 y:110, ALA x:330 y:350, PIV x:410 y:230)
       this.t1Players = [
-        { role: "GK", name: this.getShort(team1.players[4]?.name || "Вратарь"), x: 70, y: 230, base: { x: 70, y: 230 }, isGK: true, isFlying: false },
-        { role: "FIX", name: this.getShort(team1.players[1]?.name || "Защитник"), x: 210, y: 230, base: { x: 210, y: 230 } },
-        { role: "ALA", name: this.getShort(team1.players[2]?.name || "Ала 1"), x: 330, y: 110, base: { x: 330, y: 110 } },
-        { role: "ALA", name: this.getShort(team1.players[3]?.name || "Ала 2"), x: 330, y: 350, base: { x: 330, y: 350 } },
-        { role: "PIV", name: this.getShort(team1.players[0]?.name || "Пивот"), x: 410, y: 230, base: { x: 410, y: 230 } }
+        { role: "GK", name: this.getShort(roles1.GK.name), x: 70, y: 230, base: { x: 70, y: 230 }, isGK: true, isFlying: false },
+        { role: "FIX", name: this.getShort(roles1.FIX.name), x: 210, y: 230, base: { x: 210, y: 230 } },
+        { role: "ALA", name: this.getShort(roles1.ALA1.name), x: 330, y: 110, base: { x: 330, y: 110 } },
+        { role: "ALA", name: this.getShort(roles1.ALA2.name), x: 330, y: 350, base: { x: 330, y: 350 } },
+        { role: "PIV", name: this.getShort(roles1.PIV.name), x: 410, y: 230, base: { x: 410, y: 230 } }
       ].map(p => ({
         ...p,
         targetX: p.x,
@@ -899,13 +919,13 @@
         celebrating: false
       }));
 
-      // Создаем 5 игроков команды 2 (Циановые, справа налево)
+      // 5 игроков команды 2 (Циановые, справа налево: GK x:830, FIX x:690, ALA x:570 y:110, ALA x:570 y:350, PIV x:490 y:230)
       this.t2Players = [
-        { role: "GK", name: this.getShort(team2.players[4]?.name || "Вратарь"), x: 830, y: 230, base: { x: 830, y: 230 }, isGK: true, isFlying: false },
-        { role: "FIX", name: this.getShort(team2.players[1]?.name || "Защитник"), x: 690, y: 230, base: { x: 690, y: 230 } },
-        { role: "ALA", name: this.getShort(team2.players[2]?.name || "Ала 1"), x: 570, y: 110, base: { x: 570, y: 110 } },
-        { role: "ALA", name: this.getShort(team2.players[3]?.name || "Ала 2"), x: 570, y: 350, base: { x: 570, y: 350 } },
-        { role: "PIV", name: this.getShort(team2.players[0]?.name || "Пивот"), x: 490, y: 230, base: { x: 490, y: 230 } }
+        { role: "GK", name: this.getShort(roles2.GK.name), x: 830, y: 230, base: { x: 830, y: 230 }, isGK: true, isFlying: false },
+        { role: "FIX", name: this.getShort(roles2.FIX.name), x: 690, y: 230, base: { x: 690, y: 230 } },
+        { role: "ALA", name: this.getShort(roles2.ALA1.name), x: 570, y: 110, base: { x: 570, y: 110 } },
+        { role: "ALA", name: this.getShort(roles2.ALA2.name), x: 570, y: 350, base: { x: 570, y: 350 } },
+        { role: "PIV", name: this.getShort(roles2.PIV.name), x: 490, y: 230, base: { x: 490, y: 230 } }
       ].map(p => ({
         ...p,
         targetX: p.x,
@@ -937,22 +957,80 @@
       this.startLoop();
     }
 
+    extractRoles(players, defaultPrefix = "Игрок") {
+      const pool = Array.isArray(players) ? [...players] : [];
+      const assigned = { GK: null, FIX: null, ALA1: null, ALA2: null, PIV: null };
+
+      const isPos = (p, matches) => {
+        if (!p) return false;
+        const pos = (p.position || p.pos || "").toUpperCase();
+        return matches.some(m => pos === m || pos.includes(m));
+      };
+
+      // 1. Точные совпадения по позиции
+      let idx = pool.findIndex(p => isPos(p, ["GK", "ВРАТАРЬ", "ВР"]));
+      if (idx !== -1) assigned.GK = pool.splice(idx, 1)[0];
+
+      idx = pool.findIndex(p => isPos(p, ["PIV", "PIVOT", "FW", "СТОЛП", "ФОРВАРД"]));
+      if (idx !== -1) assigned.PIV = pool.splice(idx, 1)[0];
+
+      idx = pool.findIndex(p => isPos(p, ["FIX", "FIXO", "DF", "ЗАЩИТНИК"]));
+      if (idx !== -1) assigned.FIX = pool.splice(idx, 1)[0];
+
+      idx = pool.findIndex(p => isPos(p, ["ALA", "MF", "ВИНГЕР", "ПОЛУЗАЩИТНИК"]));
+      if (idx !== -1) assigned.ALA1 = pool.splice(idx, 1)[0];
+
+      idx = pool.findIndex(p => isPos(p, ["ALA", "MF", "ВИНГЕР", "ПОЛУЗАЩИТНИК"]));
+      if (idx !== -1) assigned.ALA2 = pool.splice(idx, 1)[0];
+
+      // 2. Оставшиеся роли заполняем оставшимися игроками
+      const order = ["GK", "FIX", "ALA1", "ALA2", "PIV"];
+      for (const r of order) {
+        if (!assigned[r] && pool.length > 0) {
+          assigned[r] = pool.shift();
+        }
+      }
+
+      // 3. Fallbacks
+      if (!assigned.GK) assigned.GK = { name: `${defaultPrefix} Вратарь`, position: "GK" };
+      if (!assigned.FIX) assigned.FIX = { name: `${defaultPrefix} Защитник`, position: "FIX" };
+      if (!assigned.ALA1) assigned.ALA1 = { name: `${defaultPrefix} Ала 1`, position: "ALA" };
+      if (!assigned.ALA2) assigned.ALA2 = { name: `${defaultPrefix} Ала 2`, position: "ALA" };
+      if (!assigned.PIV) assigned.PIV = { name: `${defaultPrefix} Столп`, position: "PIV" };
+
+      return assigned;
+    }
+
     getShort(name) {
       if (!name) return "Игрок";
       const parts = name.trim().split(/\s+/);
       return parts[0];
     }
 
+    checkResize() {
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        if (Math.abs(rect.width - this.lastWidth) > 1 || Math.abs(rect.height - this.lastHeight) > 1) {
+          this.resize();
+        }
+      }
+    }
+
     resize() {
       if (!this.canvas) return;
       const rect = this.canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      this.canvas.width = (rect.width || 900) * dpr;
-      this.canvas.height = (rect.height || 460) * dpr;
+      const w = rect.width > 0 ? rect.width : 900;
+      const h = rect.height > 0 ? rect.height : 460;
+      this.lastWidth = rect.width;
+      this.lastHeight = rect.height;
+      this.canvas.width = w * dpr;
+      this.canvas.height = h * dpr;
       this.ctx.resetTransform();
       this.ctx.scale(dpr, dpr);
-      this.scaleX = (rect.width || 900) / this.width;
-      this.scaleY = (rect.height || 460) / this.height;
+      this.scaleX = w / this.width;
+      this.scaleY = h / this.height;
     }
 
     startLoop() {
@@ -969,6 +1047,7 @@
     }
 
     update() {
+      this.checkResize();
       if (this.isPaused) return;
 
       const rate = 0.08 * this.speed;

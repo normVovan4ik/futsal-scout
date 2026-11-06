@@ -1876,15 +1876,28 @@
                   <div class="min-w-0 w-full overflow-hidden">
 
                     <select id="team-preset-select-1" onchange="loadPresetTeamToBattle(1, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 focus:outline-none focus:border-amber-400">
-
-                      <option value="">Команды...</option>
-
-                      <option value="zenit">ЛФК «Зенит»</option>
-
-                      <option value="polynom">Полином</option>
-
-                      <option value="solyanka">Солянка 5х5</option>
-
+                      <option value="">⚡ Пресеты команд (3 лиги)...</option>
+                      <optgroup label="🏆 Лига 5х5 (Екатеринбург)">
+                        <option value="zenit">⚡ ЛФК «Зенит» Мини</option>
+                        <option value="spartak">🔴 Спартак 5х5</option>
+                        <option value="solyanka">🔥 Солянка 5х5</option>
+                        <option value="sber">💚 Сбербанк Екатеринбург</option>
+                        <option value="uralmash">⚙️ Уралмаш 5х5</option>
+                        <option value="burik">🐻 BURIK Екатеринбург</option>
+                      </optgroup>
+                      <optgroup label="🛡️ Лига Старт (Екатеринбург)">
+                        <option value="athletic">🛡️ ФК «Атлетик»</option>
+                        <option value="polynom">📐 Полином Екатеринбург</option>
+                        <option value="metallurg">⚒️ Металлург Екатеринбург</option>
+                        <option value="fortuna">🍀 Фортуна Екатеринбург</option>
+                        <option value="avangard">🦅 Авангард Екатеринбург</option>
+                      </optgroup>
+                      <optgroup label="🥇 Федерация Футбола (ФФГЭ)">
+                        <option value="sinara">⭐ Синара-ВИЗ Дубли</option>
+                        <option value="dinamo">👮 Динамо Футзал</option>
+                        <option value="kedr">🌲 Кедр Новоуральск</option>
+                        <option value="fakel">🔥 Факел Екатеринбург</option>
+                      </optgroup>
                     </select>
 
                   </div>
@@ -2050,15 +2063,28 @@
                   <div class="min-w-0 w-full overflow-hidden">
 
                     <select id="team-preset-select-2" onchange="loadPresetTeamToBattle(2, this.value)" class="w-full min-w-0 max-w-full truncate py-2 px-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs font-bold text-cyan-300 focus:outline-none">
-
-                      <option value="">Готовые команды...</option>
-
-                      <option value="athletic">ФК «Атлетик»</option>
-
-                      <option value="spartak">Спартак 5х5</option>
-
-                      <option value="dinamo">Динамо Футзал</option>
-
+                      <option value="">⚔️ Выбрать соперника (3 лиги)...</option>
+                      <optgroup label="🏆 Лига 5х5 (Екатеринбург)">
+                        <option value="spartak">🔴 Спартак 5х5</option>
+                        <option value="zenit">⚡ ЛФК «Зенит» Мини</option>
+                        <option value="solyanka">🔥 Солянка 5х5</option>
+                        <option value="sber">💚 Сбербанк Екатеринбург</option>
+                        <option value="uralmash">⚙️ Уралмаш 5х5</option>
+                        <option value="burik">🐻 BURIK Екатеринбург</option>
+                      </optgroup>
+                      <optgroup label="🛡️ Лига Старт (Екатеринбург)">
+                        <option value="athletic" selected>🛡️ ФК «Атлетик»</option>
+                        <option value="polynom">📐 Полином Екатеринбург</option>
+                        <option value="metallurg">⚒️ Металлург Екатеринбург</option>
+                        <option value="fortuna">🍀 Фортуна Екатеринбург</option>
+                        <option value="avangard">🦅 Авангард Екатеринбург</option>
+                      </optgroup>
+                      <optgroup label="🥇 Федерация Футбола (ФФГЭ)">
+                        <option value="sinara">⭐ Синара-ВИЗ Дубли</option>
+                        <option value="dinamo">👮 Динамо Футзал</option>
+                        <option value="kedr">🌲 Кедр Новоуральск</option>
+                        <option value="fakel">🔥 Факел Екатеринбург</option>
+                      </optgroup>
                     </select>
 
                   </div>
@@ -2258,7 +2284,7 @@
                   </button>
                 </div>
               </div>
-              <div class="relative w-full aspect-[16/9] sm:aspect-[2/1] max-h-[440px] bg-slate-950 flex items-center justify-center overflow-hidden">
+              <div class="relative w-full aspect-[900/460] max-h-[460px] bg-slate-950 flex items-center justify-center overflow-hidden rounded-2xl border border-slate-800">
                 <canvas id="team-match-canvas" class="w-full h-full block"></canvas>
               </div>
             </div>

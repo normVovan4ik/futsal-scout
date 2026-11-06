@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 > nul
-title Futsal Scout Server
+title Futsal Scout Hub 5x5
 echo ===================================================
-echo     Запуск сервера Futsal Scout Hub...
+echo     Запуск сервера Futsal Scout Hub (3 лиги)...
 echo ===================================================
 cd /d "C:\Users\ersov\.gemini\antigravity\scratch\futsal-scout"
 start http://localhost:8000
