@@ -2076,16 +2076,38 @@ function recalcCard() {
 
 
 
-  document.getElementById("card-ovr").innerText = ovr;
-
+    document.getElementById("card-ovr").innerText = ovr;
   document.getElementById("card-pos").innerText = pos;
 
-  document.getElementById("card-name").innerText = name;
+  // Динамический адаптивный размер шрифта имени: длинные имена (например, "Решетов Александр") больше не обрезаются
+  const cardNameEl = document.getElementById("card-name");
+  cardNameEl.innerText = name;
+  cardNameEl.classList.remove("text-2xl", "text-xl", "text-lg", "text-base", "text-sm", "tracking-normal", "tracking-tight");
+  const nameLen = name.trim().length;
+  if (nameLen <= 11) {
+    cardNameEl.classList.add("text-2xl", "tracking-normal");
+  } else if (nameLen <= 14) {
+    cardNameEl.classList.add("text-xl", "tracking-normal");
+  } else if (nameLen <= 18) {
+    cardNameEl.classList.add("text-lg", "tracking-tight");
+  } else if (nameLen <= 23) {
+    cardNameEl.classList.add("text-base", "tracking-tight");
+  } else {
+    cardNameEl.classList.add("text-sm", "tracking-tight");
+  }
 
-  document.getElementById("card-team").innerText = team;
+  const cardTeamEl = document.getElementById("card-team");
+  cardTeamEl.innerText = team;
+  cardTeamEl.classList.remove("text-xs", "text-[11px]", "text-[10px]");
+  if (team.length > 24) {
+    cardTeamEl.classList.add("text-[10px]");
+  } else if (team.length > 17) {
+    cardTeamEl.classList.add("text-[11px]");
+  } else {
+    cardTeamEl.classList.add("text-xs");
+  }
 
   document.getElementById("card-team-short").innerText = team.split(" ")[0] || "5х5";
-
   if (avatar) document.getElementById("card-avatar").src = avatar;
 
 
@@ -4923,7 +4945,7 @@ function updateTeamBattleDisplay() {
 
       <div class="text-[9px] font-black text-amber-400 mt-1 uppercase">${p.position}</div>
 
-      <div class="text-[9px] text-white truncate max-w-[50px] mx-auto font-bold">${p.name.split(' ')[0]}</div>
+      <div class="text-[8.5px] sm:text-[9px] text-white truncate max-w-[62px] mx-auto font-bold" title="${p.name}">${p.name.split(' ')[0]}</div>
 
     </div>
 
@@ -4959,7 +4981,7 @@ function updateTeamBattleDisplay() {
 
       <div class="text-[9px] font-black text-cyan-400 mt-1 uppercase">${p.position}</div>
 
-      <div class="text-[9px] text-white truncate max-w-[50px] mx-auto font-bold">${p.name.split(' ')[0]}</div>
+      <div class="text-[8.5px] sm:text-[9px] text-white truncate max-w-[62px] mx-auto font-bold" title="${p.name}">${p.name.split(' ')[0]}</div>
 
     </div>
 
@@ -6146,7 +6168,7 @@ function renderLineupCourt() {
 
           <div class="mt-1 px-2 py-0.5 rounded-md bg-slate-950/90 border border-slate-700/80 shadow text-center">
 
-            <span class="text-[10px] sm:text-[11px] font-black text-white truncate max-w-[85px] block">${shortName}</span>
+            <span class="text-[10px] sm:text-[11px] font-black text-white truncate max-w-[125px] block" title="${player.name}">${shortName}</span>
 
           </div>
 

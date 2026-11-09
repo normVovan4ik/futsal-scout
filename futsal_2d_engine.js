@@ -1258,17 +1258,19 @@
       ctx.textBaseline = "middle";
       ctx.fillText(p.isFlying ? "5th" : p.role, 0, 0);
 
-      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      ctx.font = "bold 8px sans-serif";
+      const nameWidth = Math.max(54, Math.round(ctx.measureText(p.name).width + 12));
+      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.roundRect(-28, p.radius + 4, 56, 13, 4);
+      ctx.roundRect(-nameWidth / 2, p.radius + 4, nameWidth, 14, 4);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 8px sans-serif";
-      ctx.fillText(p.name, 0, p.radius + 11);
+      ctx.textAlign = "center";
+      ctx.fillText(p.name, 0, p.radius + 11.5);
 
       if (p.celebrating) {
         ctx.font = "14px sans-serif";
