@@ -1748,6 +1748,23 @@ def get_players_endpoint(source: str = Query("liga5x5"), limit: int = Query(100)
     return {"source": source, "count": len(players[:limit]), "players": players[:limit]}
 
 if __name__ == "__main__":
+    import socket
+    def get_port():
+        try:
+            r = req_lib.get("http://127.0.0.1:8000", timeout=0.3)
+            if "Home Page" in r.text or "argon" in str(r.headers).lower():
+                print(">>> Порт 8000 занят Argon. Запускаем Futsal Scout Hub на порту 8001...")
+                return 8001
+        except Exception:
+            pass
 
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(('127.0.0.1', 8000))
+                return 8000
+            except OSError:
+                return 8001
 
+    port = get_port()
+    print(f">>> Futsal Scout Hub доступен по адресу: http://localhost:{port}")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
