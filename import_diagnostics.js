@@ -1,0 +1,235 @@
+/* Import desk: one local read on opening. A source is contacted only on explicit recheck. */
+(() => {
+  "use strict";
+  const API = (typeof API_BASE !== "undefined" ? API_BASE : "/api") + "/imports";
+  const root = () => document.getElementById("imports-root");
+  const fieldNames = {
+    name: "Игрок", team: "Клуб", played: "Играл", in_protocol: "В протоколе",
+    goals: "Голы", assists: "Передачи", yellow_cards: "ЖК", red_cards: "КК",
+    home_team: "Хозяева", away_team: "Гости", home_score: "Голы хозяев",
+    away_score: "Голы гостей", date: "Дата", format: "Формат", season: "Сезон",
+    tournament_name: "Турнир", canonical_match_id: "Связь матчей"
+  };
+  let data, source, tournament, filter = "all", count = 24, loading = false, requestId = 0;
+  let notice = "", problem = false;
+  const selected = () => data?.sources.find(s => s.source_id === source);
+  const active = () => selected()?.tournaments.find(t => t.tournament_id === tournament);
+  const escape = value => String(value ?? "").replace(/[&<>"']/g, c => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+  const display = value => value == null ? "нет данных" : value === true ? "да" : value === false ? "нет" : escape(value);
+  const stamp = value => value == null ? "нет данных" :
+    new Date(value * 1000).toLocaleString("ru-RU", { year: "2-digit", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", timeZone: "Asia/Yekaterinburg" });
+  const link = (url, label) => '<a href="' + escape(url) + '" target="_blank" rel="noopener noreferrer">' + escape(label) + ' ↗</a>';
+  const button = (action, title, attr = "", variant = "") =>
+    '<button type="button" class="ids-btn ' + variant + '" data-import="' + action + '" ' +
+    attr + (loading ? " disabled" : "") + '>' + escape(title) + '</button>';
+  function pill(status, isCached = false) {
+    const kind = status === "ok" ? "good" : ["unpublished", "pending", "unknown"].includes(status) ? "calm" : "warn";
+    return '<span class="ids-pill ids-' + kind + '">' + escape(data.labels[status] || "Причина неизвестна") +
+      (isCached && status !== "ok" ? " · сохранённая версия" : "") + "</span>";
+  }
+  function dates(entry) {
+    return '<span class="ids-note">Успешно: ' + stamp(entry.last_success) + "</span>" +
+      (entry.checked_at && entry.last_success !== entry.checked_at
+        ? '<span class="ids-note">Проверка: ' + stamp(entry.checked_at) + "</span>" : "");
+  }
+  function renderRow(match) {
+    const title = match.home_team && match.away_team ?
+      escape(match.home_team) + ' <strong>' + display(match.home_score) + ':' + display(match.away_score) +
+      '</strong> ' + escape(match.away_team) : "Матч #" + escape(match.match_id);
+    return '<li class="ids-row"><div><div class="ids-opponents">' + title + '</div><div class="ids-meta">' +
+      (match.date ? escape(match.date) + " · " : "") + link(match.protocol_url, "Протокол №" + match.match_id) +
+      (match.players != null ? " · Игроков: " + match.players : "") +
+      (match.in_calendar === false ? " · Вне текущего календаря" : "") + '</div></div><div>' +
+      pill(match.status, match.loaded) + (match.detail ? '<span class="ids-note">' + escape(match.detail) + '</span>' : '') +
+      '</div><div>' + dates(match) + '</div>' +
+      button("match", "Перепроверить", 'data-id="' + escape(match.match_id) + '" aria-label="Перепроверить матч №' + escape(match.match_id) + '"') +
+      '</li>';
+  }
+  function journal() {
+    const entries = data.history.filter(row => row.source_id === source && row.tournament_id === tournament);
+    return '<details class="ids-history" ' + (entries.length ? "open" : "") + '><summary>Журнал исправлений · ' + entries.length +
+      '</summary><p class="ids-note">По турниру среди последних 200 изменений. Повтор без изменений запись не создаёт.</p>' +
+      entries.map(row => '<section><b>Матч №' + escape(row.match_id) + '</b> · ' + stamp(row.changed_at) +
+        '<ul>' + row.changes.map(change => '<li>' + (change.player_id ? escape(change.name || "Игрок") +
+          ' <span class="ids-note">#' + escape(change.player_id) + '</span> · ' : "") +
+          escape(fieldNames[change.field] || change.field) + ': <del>' + display(change.before) + '</del> → <ins>' +
+          display(change.after) + '</ins></li>').join("") + '</ul></section>').join("") + '</details>';
+  }
+  function draw() {
+    if (!root() || !data) return;
+    const src = selected() || data.sources[0];
+    source = src.source_id;
+    const tour = active() || src.tournaments[0];
+    tournament = tour?.tournament_id;
+    const games = (tour?.matches || []).filter(m => filter === "all" ||
+      (filter === "attention" ? m.status !== "ok" : m.status === filter));
+    const cards = data.sources.map(s => '<button type="button" data-import="source" data-id="' +
+      escape(s.source_id) + '" aria-pressed="' + (s.source_id === source) + '"' + (loading ? ' disabled' : '') +
+      '><b>' + escape(s.name) + '</b><span class="ids-sub">' + s.loaded + ' протоколов' +
+      (s.need_attention ? ' · <em>' + s.need_attention + ' к проверке</em>' : "") +
+      '</span><span class="ids-note">Успешно: ' + stamp(s.last_success) + '</span></button>').join("");
+    const options = src.tournaments.map(t => '<option value="' + escape(t.tournament_id) + '"' +
+      (t.tournament_id === tournament ? ' selected' : '') + '>' + escape(t.tournament_name) + ' · №' +
+      escape(t.tournament_id) + '</option>').join("");
+    const sourcePanel = '<div class="ids-controls"><div class="ids-grow"><label for="ids-tourney">Турнир</label>' +
+      '<select id="ids-tourney"' + (loading || !options ? " disabled" : "") + '>' +
+      (options || '<option>Список пуст</option>') + '</select></div>' +
+      button("check", "Перепроверить турнир", tour ? "" : "disabled", "ids-primary") +
+      button("discover", "Обновить список") + '</div>' +
+      '<details class="ids-manual"><summary>Нет нужного турнира? Ввести ID</summary>' +
+      '<form id="ids-tournament-form"><label for="ids-manual-id">Число из ссылки на турнир</label>' +
+      '<input id="ids-manual-id" inputmode="numeric" pattern="[0-9]{1,16}" maxlength="16" required>' +
+      '<button type="submit" class="ids-btn"' + (loading ? " disabled" : "") + '>Проверить по ID</button>' +
+      link(src.source_url, "Турниры лиги") + '</form></details>';
+    let body = "";
+    if (tour) {
+      const filters = [
+        ["all", "Все матчи"], ["attention", "Нужна проверка"], ["unpublished", "Нет публикации"],
+        ["request_error", "Сбой запроса"], ["parse_error", "Сбой разбора"], ["unknown", "Причина неизвестна"]
+      ];
+      const progress = tour.completed > 0 ? 100 * tour.loaded / tour.completed : 0;
+      body = '<div class="ids-overview"><div><div class="ids-kicker">ПРОТОКОЛЫ / ЗАВЕРШЁННЫЕ МАТЧИ</div>' +
+        '<div class="ids-figure">' + tour.loaded + ' <span>/ ' + (tour.completed ?? "нет данных") + '</span></div>' +
+        '<div class="ids-track"><div style="width:' + Math.min(100, progress) + '%"></div></div>' +
+        '<div class="ids-note">' + (tour.completed == null ? 'Календарь пока не сопоставлен.' :
+          'Без протокола: ' + Math.max(tour.completed - tour.loaded, 0)) + ' · Сохранённых после сбоя: ' +
+        tour.stale + '</div></div><div><div class="ids-kicker">КАЛЕНДАРЬ</div>' + pill(tour.status, tour.success_at) +
+        (tour.detail ? '<div class="ids-note">' + escape(tour.detail) + '</div>' : '') +
+        '<div class="ids-note">Успешно: ' + stamp(tour.success_at) + '</div>' +
+        (tour.checked_at !== tour.success_at ? '<div class="ids-note">Проверка: ' + stamp(tour.checked_at) + '</div>' : '') +
+        link(tour.calendar_url, "Календарь") + '</div><div><div class="ids-kicker">ДАННЫЕ ЛИГИ</div>' +
+        '<div>Строк в сводке турнира: ' + display(tour.summary_rows) + '</div><div class="ids-note">Сводка: ' +
+        stamp(tour.summary_at) + '</div><div class="ids-note">Последний поиск: ' + stamp(src.search_at) +
+        '</div></div></div><div class="ids-subhead"><h3>Протоколы <span>' + games.length + '</span></h3>' +
+        '<label>Показать <select id="ids-filter">' + filters.map(([id, label]) => '<option value="' + id + '"' +
+          (filter === id ? " selected" : "") + '>' + label + '</option>').join("") +
+        '</select></label></div>' + (games.length ? '<ul class="ids-list">' + games.slice(0, count).map(renderRow).join("") + '</ul>' +
+          (games.length > count ? button("more", "Ещё матчи") : "") :
+          '<p class="ids-empty">' + (tour.matches.length ? 'Подходящих матчей нет.' :
+            tour.completed === 0 ? 'В доступном календаре пока нет завершённых матчей.' :
+              'Нет сохранённых протоколов. Нажмите «Перепроверить турнир», чтобы сверить календарь.') + '</p>') + journal();
+    }
+    root().innerHTML = '<section class="ids-shell"><div class="ids-head"><div><h2>Состояние импорта</h2>' +
+      '<p>Сверка календарей и сохранённых протоколов · время Екб</p></div>' +
+      button("refresh", "Обновить экран") + '</div><div class="ids-sources">' + cards + '</div>' +
+      '<section class="ids-box">' + sourcePanel + '<div class="ids-feedback' + (problem ? ' ids-error' : '') +
+      '" role="status" aria-live="polite">' + escape(notice) + '</div>' + body + '</section></section>';
+  }
+  async function query(payload) {
+    const res = await fetch(API + (payload ? "/recheck" : ""), payload ? {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    } : { cache: "no-store" });
+    const json = await res.json();
+    if (!res.ok) throw new Error(typeof json.detail === "string" ? json.detail : "Ошибка сервера");
+    return json;
+  }
+  async function open() {
+    if (!root() || loading) return;
+    const id = ++requestId;
+    if (!data) root().innerHTML = '<p class="ids-empty" role="status">Читаем локальные данные…</p>';
+    try {
+      const snapshot = await query();
+      if (id !== requestId) return;
+      data = snapshot;
+      if (!source) source = data.sources.find(s => s.loaded || s.need_attention)?.source_id;
+      notice = "";
+      problem = false;
+      draw();
+    } catch (error) {
+      if (id !== requestId) return;
+      notice = "Не удалось открыть локальную базу. " + error.message;
+      problem = true;
+      if (data) draw();
+      else root().innerHTML = '<div class="ids-empty" role="alert">' + escape(notice) + " " + button("refresh", "Повторить") + '</div>';
+    }
+  }
+  async function check(payload) {
+    if (loading) return;
+    requestId++;
+    loading = true;
+    notice = payload.catalog ? "Обновляем список турниров…" : "Проверяем источник. Последняя успешная версия остаётся доступной.";
+    problem = false;
+    draw();
+    let done = 0, changed = 0, failures = 0;
+    try {
+      let result;
+      do {
+        result = await query(payload);
+        if (result.status !== "ok") throw new Error(result.detail || "Не удалось обновить данные");
+        done += result.checked || 0;
+        changed += result.changed || 0;
+        failures += result.failures || 0;
+        payload.offset = result.next;
+        payload.revision = result.revision;
+        if (result.next != null) {
+          notice = "Проверено " + done + " из " + result.total + "…";
+          draw();
+        }
+      } while (result.next != null);
+      notice = payload.catalog ? "Турниров в списке источника: " + result.count :
+        "Проверено: " + done + " · новых или исправленных: " + changed + " · без обновления: " + failures;
+      problem = failures > 0;
+    } catch (err) {
+      notice = "Обновление не завершено. " + err.message;
+      problem = true;
+    } finally {
+      try {
+        data = await query();
+        if (payload.tournament_id) tournament = payload.tournament_id;
+      } catch {
+        notice += " Не удалось обновить экран. Показаны предыдущие данные.";
+        problem = true;
+      }
+      loading = false;
+      draw();
+      if (!payload.catalog) window.dispatchEvent(new CustomEvent("futsal:imports-updated", {
+        detail: { source_id: source, tournament_id: tournament, changed }
+      }));
+    }
+  }
+  document.addEventListener("click", event => {
+    const target = event.target.closest("#imports-root [data-import]");
+    if (!target || loading) return;
+    const action = target.dataset.import;
+    if (action === "refresh") return open();
+    if (action === "source") {
+      source = target.dataset.id;
+      tournament = null;
+      filter = "all";
+      count = 24;
+      notice = "";
+      draw();
+    } else if (action === "more") {
+      count += 24;
+      draw();
+    } else if (action === "discover") check({ source_id: source, catalog: true });
+    else if (action === "match" || action === "check") {
+      check({ source_id: source, tournament_id: tournament, match_id: target.dataset.id });
+    }
+  });
+  document.addEventListener("change", e => {
+    if (!["ids-tourney", "ids-filter"].includes(e.target.id)) return;
+    if (e.target.id === "ids-tourney") {
+      tournament = e.target.value;
+      filter = "all";
+      notice = "";
+    } else filter = e.target.value;
+    count = 24;
+    draw();
+    document.getElementById(e.target.id)?.focus({ preventScroll: true });
+  });
+  document.addEventListener("submit", e => {
+    if (e.target.id !== "ids-tournament-form") return;
+    e.preventDefault();
+    const id = document.getElementById("ids-manual-id").value.trim();
+    if (/^\d{1,16}$/.test(id)) {
+      filter = "all";
+      count = 24;
+      check({ source_id: source, tournament_id: id });
+    }
+  });
+  window.FutsalImports = { open };
+})();

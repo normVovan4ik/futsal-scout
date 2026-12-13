@@ -1,0 +1,100 @@
+/* Scoped, dependency-free layout so import recovery also works offline. */
+#imports-root {
+  --ids-bg: #0b1323; --ids-panel: #111d31; --ids-line: #29374f;
+  --ids-fg: #eff4fc; --ids-dim: #a4b3ca; --ids-accent: #fbbf24;
+  color: var(--ids-fg); line-height: 1.5; font-size: 14px; min-width: 0;
+}
+#imports-root *, #imports-root *::before, #imports-root *::after { box-sizing: border-box; }
+#imports-root .ids-shell { display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+#imports-root :is(h2,h3,p,ul) { margin: 0; padding: 0; }
+#imports-root ul { list-style: none; }
+#imports-root h2 { font-size: clamp(22px, 3.2vw, 29px); font-weight: 850; letter-spacing: -.04em; }
+#imports-root h3 { font-size: 18px; font-weight: 800; letter-spacing: -.02em; }
+#imports-root h3 span { font-weight: 500; color: var(--ids-dim); }
+#imports-root .ids-head p { color: var(--ids-dim); font-size: 13px; }
+#imports-root :is(.ids-head,.ids-subhead,.ids-controls,.ids-manual form) {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+#imports-root :is(button, input, select) {
+  font: inherit; line-height: 1.4; color: var(--ids-fg); border: 1px solid var(--ids-line);
+  background: var(--ids-bg); border-radius: 10px; padding: 10px 13px; min-height: 42px;
+  max-width: 100%; min-width: 0;
+}
+#imports-root :is(button,select,summary) { cursor: pointer; }
+#imports-root :is(button, input, select, summary, a):focus-visible {
+  outline: 2px solid var(--ids-accent); outline-offset: 3px;
+}
+#imports-root .ids-btn { font-weight: 700; font-size: 13px; background: #1a2941; }
+#imports-root button:not(:disabled):hover { border-color: var(--ids-accent); }
+#imports-root button:disabled { opacity: .55; cursor: wait; }
+#imports-root .ids-primary { background: var(--ids-accent); color: #101723; border-color: transparent; }
+#imports-root a { color: #7dd3fc; text-decoration: none; font-weight: 650; }
+#imports-root a:hover { text-decoration: underline; }
+#imports-root .ids-sources { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+#imports-root .ids-sources button { text-align: left; padding: 16px; border-radius: 15px; background: var(--ids-panel); }
+#imports-root .ids-sources button[aria-pressed="true"] {
+  border-color: var(--ids-accent); background: linear-gradient(145deg,#312818,#10192b 90%);
+  box-shadow: inset 0 0 0 1px #fbbf2433;
+}
+#imports-root .ids-sources b { display: block; font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+#imports-root .ids-sources .ids-sub { display: block; margin-top: 12px; font-size: 13px; }
+#imports-root .ids-sources em { font-style: normal; color: #fda4af; }
+#imports-root .ids-box { background: var(--ids-panel); border: 1px solid var(--ids-line); border-radius: 20px; padding: clamp(12px,2vw,24px); }
+#imports-root .ids-controls { align-items: flex-end; justify-content: flex-start; }
+#imports-root .ids-grow { flex: 1 1 290px; min-width: 0; }
+#imports-root .ids-grow select { display: block; width: 100%; margin-top: 4px; text-overflow: ellipsis; }
+#imports-root label { color: var(--ids-dim); font-size: 13px; }
+#imports-root .ids-manual { margin: 14px 0; font-size: 13px; color: var(--ids-dim); }
+#imports-root .ids-manual form { justify-content: flex-start; margin-top: 10px; }
+#imports-root .ids-manual input { width: 130px; }
+#imports-root .ids-feedback:not(:empty) { padding: 12px; margin-bottom: 14px; border-radius: 10px; background: #0f3541; color: #99f6e4; }
+#imports-root .ids-feedback.ids-error { color: #fecaca; background: #45262e; }
+#imports-root .ids-overview {
+  display: grid; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);
+  gap: 20px; padding: 18px; background: var(--ids-bg); border-radius: 14px; font-size: 13px;
+}
+#imports-root .ids-kicker { font-size: 11px; color: var(--ids-dim); letter-spacing: .07em; font-weight: 700; margin-bottom: 8px; }
+#imports-root .ids-figure { font-size: 27px; line-height: 1.1; font-weight: 800; font-variant-numeric: tabular-nums; }
+#imports-root .ids-figure span { font-size: 16px; color: var(--ids-dim); font-weight: 550; }
+#imports-root .ids-track { height: 5px; background: var(--ids-line); border-radius: 4px; margin: 9px 0; overflow: hidden; }
+#imports-root .ids-track div { height: 100%; background: #34d399; }
+#imports-root .ids-pill { display: inline-block; font-size: 12px; padding: 4px 9px; border-radius: 7px; font-weight: 700; }
+#imports-root .ids-good { color: #6ee7b7; background: #0e3831; }
+#imports-root .ids-calm { color: #fde68a; background: #453418; }
+#imports-root .ids-warn { color: #fda4af; background: #462837; }
+#imports-root .ids-subhead { margin-top: 22px; margin-bottom: 8px; }
+#imports-root .ids-subhead select { margin-left: 6px; padding: 7px 10px; min-height: 36px; }
+#imports-root .ids-row {
+  display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) auto;
+  gap: 14px; align-items: center; padding: 14px 0; border-top: 1px solid var(--ids-line);
+}
+#imports-root .ids-opponents { overflow-wrap: anywhere; font-size: 14px; font-weight: 650; }
+#imports-root .ids-opponents strong { font-variant-numeric: tabular-nums; color: var(--ids-accent); padding: 0 4px; }
+#imports-root :is(.ids-note,.ids-meta) { color: var(--ids-dim); font-size: 12px; margin-top: 4px; }
+#imports-root .ids-note { display: block; }
+#imports-root .ids-history { padding: 16px 0 0; margin-top: 16px; border-top: 1px solid var(--ids-line); }
+#imports-root .ids-history summary { font-size: 15px; font-weight: 750; }
+#imports-root .ids-history section { margin-top: 12px; padding: 14px; border-radius: 10px; background: var(--ids-bg); }
+#imports-root .ids-history li { margin-top: 7px; overflow-wrap: anywhere; }
+#imports-root .ids-history li .ids-note { display: inline; }
+#imports-root .ids-history del { color: #fda4af; }
+#imports-root .ids-history ins { color: #6ee7b7; text-decoration: none; }
+#imports-root .ids-empty { padding: 22px 8px; color: var(--ids-dim); font-size: 14px; }
+@media (max-width: 880px) {
+  #imports-root .ids-sources { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #imports-root .ids-overview { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #imports-root .ids-overview > div:first-child { grid-column: 1/-1; }
+  #imports-root .ids-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  #imports-root .ids-row .ids-btn { justify-self: start; }
+}
+@media (max-width: 510px) {
+  #imports-root .ids-sources { gap: 7px; }
+  #imports-root .ids-sources button { padding: 10px; }
+  #imports-root .ids-sources b { font-size: 13px; }
+  #imports-root .ids-controls .ids-btn { flex: 1 1 auto; }
+  #imports-root .ids-overview { gap: 14px; padding: 12px; grid-template-columns: minmax(0,1fr); }
+  #imports-root .ids-row { grid-template-columns: minmax(0,1fr); gap: 7px; }
+  #imports-root .ids-row .ids-btn { width: 100%; }
+  #imports-root .ids-subhead select { display: block; margin: 5px 0 0; }
+  #imports-root .ids-subhead label, #imports-root .ids-subhead select { width: 100%; }
+}

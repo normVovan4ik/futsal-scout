@@ -34,7 +34,10 @@
 
 
 
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=4">
+  <link rel="stylesheet" href="/player_career.css">
+  <link rel="stylesheet" href="/match_staff.css">
+  <link rel="stylesheet" href="/import_diagnostics.css">
 
 </head>
 
@@ -74,7 +77,7 @@
 
       <!-- Вкладки -->
 
-      <nav class="flex items-center gap-1 bg-slate-950/70 p-1.5 rounded-xl border border-slate-800 text-sm font-semibold">
+      <nav class="scout-nav flex items-center gap-1 bg-slate-950/70 p-1.5 rounded-xl border border-slate-800 text-sm font-semibold">
 
         <button onclick="switchTab('player-card')" id="tab-btn-player-card" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 bg-amber-500 text-slate-950 shadow">
 
@@ -90,7 +93,7 @@
 
         <button onclick="switchTab('teams-search')" id="tab-btn-teams-search" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
 
-          <i class="fa-solid fa-shield-halved text-sky-400"></i> Команды (3 лиги)
+          <i class="fa-solid fa-shield-halved text-sky-400"></i> Команды
 
         </button>
 
@@ -118,6 +121,12 @@
 
         </button>
 
+        <button type="button" onclick="switchTab('staff')" id="tab-btn-staff" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+          <i class="fa-solid fa-clipboard-list text-emerald-400"></i> Штаб 5×5
+        </button>
+        <button type="button" onclick="switchTab('imports')" id="tab-btn-imports" class="tab-btn px-4 py-2 rounded-lg transition-all flex items-center gap-2 text-slate-400 hover:text-white">
+          <i class="fa-solid fa-heart-pulse text-sky-400"></i> Состояние импорта
+        </button>
       </nav>
 
     </div>
@@ -142,17 +151,19 @@
 
             <label class="block text-xs font-bold uppercase tracking-wider text-amber-400">
 
-              <i class="fa-solid fa-magnifying-glass mr-1"></i> Поиск игрока по всем 3 лигам (Лига 5х5, Лига Старт, ФФГЭ):
+              <i class="fa-solid fa-magnifying-glass mr-1"></i> Поиск игрока по всем 4 лигам (Лига 5х5, Лига Старт, ФФГЕ, Екабайт):
 
             </label>
 
-            <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
+            <div class="flex flex-wrap gap-2 text-[11px] font-semibold text-slate-400">
 
               <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
 
               <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
 
-              <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ Наградион</span>
+              <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЕ Наградион</span>
+
+              <span class="px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20">Екабайт</span>
 
             </div>
 
@@ -458,6 +469,10 @@
 
 
 
+          <button type="button" id="open-player-career" onclick="openPlayerCareer()" hidden class="scout-feature-link w-[320px] sm:w-[350px]">
+            <i class="fa-solid fa-chart-line"></i> Карьера игрока
+          </button>
+
           <!-- Кнопка сохранить в избранное (SQLite) -->
 
           <button onclick="saveCurrentToFavorites()" class="w-[320px] sm:w-[350px] py-3 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-amber-400 border border-amber-500/30 font-black flex items-center justify-center gap-2 mt-3 transition active:scale-95 shadow">
@@ -622,7 +637,7 @@
 
                 <div class="flex gap-2">
 
-                  <input id="input-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
+                  <input id="input-matches" type="number" min="0" value="14" oninput="recalcCard()" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-white">
 
                   <input id="input-team-matches" type="number" min="1" max="50" value="14" oninput="recalcCard()" title="Всего туров команды" class="w-1/2 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-center text-slate-300">
 
@@ -870,17 +885,19 @@
 
               <label class="block text-xs font-bold uppercase tracking-wider text-sky-400">
 
-                <i class="fa-solid fa-shield-halved mr-1"></i> Поиск команды по всем 3 сайтам (Лига 5х5, Лига Старт, ФФГЭ):
+                <i class="fa-solid fa-shield-halved mr-1"></i> Поиск команды по всем 4 сайтам (Лига 5х5, Лига Старт, ФФГЕ, Екабайт):
 
               </label>
 
-              <div class="flex gap-2 text-[11px] font-semibold text-slate-400">
+              <div class="flex flex-wrap gap-2 text-[11px] font-semibold text-slate-400">
 
                 <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">Лига 5х5</span>
 
                 <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">Лига Старт</span>
 
-                <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЭ</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">ФФГЕ</span>
+
+                <span class="px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20">Екабайт</span>
 
               </div>
 
@@ -969,6 +986,10 @@
 
 
           <div class="flex flex-wrap items-center gap-3">
+
+            <button type="button" onclick="switchTab('staff')" class="scout-feature-link">
+              <i class="fa-solid fa-clipboard-list"></i> В предматчевый штаб
+            </button>
 
             <!-- Селектор схемы -->
 
@@ -1424,7 +1445,7 @@
 
                   <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
 
-                  <input id="h2h-search-input-1" type="text" placeholder="Поиск дуэлянта 1 по ФИО (3 лиги)..." oninput="handleDuelSearch(1, this.value)"
+                  <input id="h2h-search-input-1" type="text" placeholder="Поиск дуэлянта 1 по ФИО..." oninput="handleDuelSearch(1, this.value)"
 
                     class="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
 
@@ -1608,7 +1629,7 @@
 
                   <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs"></i>
 
-                  <input id="h2h-search-input-2" type="text" placeholder="Поиск дуэлянта 2 по ФИО (3 лиги)..." oninput="handleDuelSearch(2, this.value)"
+                  <input id="h2h-search-input-2" type="text" placeholder="Поиск дуэлянта 2 по ФИО..." oninput="handleDuelSearch(2, this.value)"
 
                     class="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none transition">
 
@@ -1890,7 +1911,7 @@
                         <option value="fortuna">🍀 Фортуна Екатеринбург</option>
                         <option value="avangard">🦅 Авангард Екатеринбург</option>
                       </optgroup>
-                      <optgroup label="🥇 Федерация Футбола (ФФГЭ)">
+                      <optgroup label="🥇 Федерация Футбола (ФФГЕ)">
                         <option value="sinara">⭐ Синара-ВИЗ Дубли</option>
                         <option value="dinamo">👮 Динамо Футзал</option>
                         <option value="kedr">🌲 Кедр Новоуральск</option>
@@ -2077,7 +2098,7 @@
                         <option value="fortuna">🍀 Фортуна Екатеринбург</option>
                         <option value="avangard">🦅 Авангард Екатеринбург</option>
                       </optgroup>
-                      <optgroup label="🥇 Федерация Футбола (ФФГЭ)">
+                      <optgroup label="🥇 Федерация Футбола (ФФГЕ)">
                         <option value="sinara">⭐ Синара-ВИЗ Дубли</option>
                         <option value="dinamo">👮 Динамо Футзал</option>
                         <option value="kedr">🌲 Кедр Новоуральск</option>
@@ -2521,6 +2542,10 @@
 
               <option value="ligastart">Лига Старт</option>
 
+              <option value="ffge">ФФГЕ (Наградион)</option>
+
+              <option value="ekabyte">Екабайт (екабайт.рф)</option>
+
             </select>
 
           </div>
@@ -2673,12 +2698,24 @@
 
 
 
+    <section id="tab-career" class="tab-content hidden" aria-label="Карьера игрока">
+      <div id="career-root"></div>
+    </section>
+    <section id="tab-staff" class="tab-content hidden" aria-label="Предматчевый штаб">
+      <div id="staff-root"></div>
+    </section>
+    <section id="tab-imports" class="tab-content hidden" aria-label="Состояние импорта">
+      <div id="imports-root"></div>
+    </section>
   </main>
 
 
 
   <script src="/futsal_2d_engine.js?v=1"></script>
-  <script src="/app.js?v=3"></script>
+  <script src="/player_career.js"></script>
+  <script src="/match_staff.js"></script>
+  <script src="/import_diagnostics.js"></script>
+  <script src="/app.js?v=7"></script>
 
 </body>
 

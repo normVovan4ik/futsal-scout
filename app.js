@@ -58,13 +58,13 @@ function saveCardStateToStorage() {
 
       avatar: document.getElementById("input-avatar")?.value || "",
 
-      matches: document.getElementById("input-matches")?.value || 0,
+      matches: document.getElementById("input-matches")?.value ?? "",
 
       teamMatches: document.getElementById("input-team-matches")?.value || 0,
 
       goals: document.getElementById("input-goals")?.value || 0,
 
-      assists: document.getElementById("input-assists")?.value || 0,
+      assists: document.getElementById("input-assists")?.value ?? "",
 
       yc: document.getElementById("input-yc")?.value || 0,
 
@@ -154,6 +154,7 @@ function restoreCardStateFromStorage() {
 
     }
 
+    updateCareerButton();
     return true;
 
   } catch (e) {
@@ -198,11 +199,120 @@ async function fetchWithFallback(url) {
 
 // -----------------------------------------------------------------------------
 
-async function doGlobalSearch() {
+let activeSearchRequest = 0;
+
+function escapePlayerText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
+function displayMatches(stats, field = "matches") {
+  return stats.matches_known === false || stats[field] == null ? "—" : stats[field];
+}
+
+function displayAssists(stats, field = "assists") {
+  return stats.assists_known === false || stats[field] == null ? "—" : stats[field];
+}
+
+function sourceStatusText(source) {
+  if (source.refreshing) {
+    return source.indexed_tournaments
+      ? "обновляется, показаны собранные данные"
+      : "идёт первая загрузка турниров";
+  }
+  if (!source.ok) {
+    const coverage = source.total_tournaments > 0
+      ? " (" + source.loaded_tournaments + " из " + source.total_tournaments + " обновлено)"
+      : "";
+    if (source.stale && source.fetched_at) {
+      const updated = new Date(source.fetched_at * 1000).toLocaleString("ru-RU");
+      return "данные неполные, последняя загрузка " + updated + coverage;
+    }
+    return "часть данных недоступна" + coverage;
+  }
+  return "данные загружены";
+}
+
+function appendProfileMergeOptions(container, players) {
+  const groups = new Map();
+  for (const player of players) {
+    if (!player.merge_name_key) continue;
+    const key = JSON.stringify(player.merge_name_key);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(player);
+  }
+  for (const variants of groups.values()) {
+    if (variants.length < 2) continue;
+    const panel = document.createElement("details");
+    panel.dataset.mergeProfiles = "";
+    panel.className = "rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm text-slate-200";
+    const summary = document.createElement("summary");
+    summary.className = "cursor-pointer font-semibold text-amber-300";
+    summary.textContent = "Сверить одноимённые профили — " + variants[0].name;
+    const form = document.createElement("form");
+    form.className = "mt-3 space-y-3";
+    const hint = document.createElement("p");
+    hint.textContent = "Отметьте аккаунты, которые относятся к одному игроку.";
+    form.appendChild(hint);
+    const choices = variants.flatMap(player => player.accounts.map(account => {
+      const label = document.createElement("label");
+      label.className = "flex items-start gap-2";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      const description = document.createElement("span");
+      const teams = (account.teams || []).map(team => team.team_name).filter(Boolean).join(", ");
+      description.textContent = [account.name, account.source_name,
+        teams || "Команда не указана", account.account_id ? "ID " + account.account_id : ""].filter(Boolean).join(" · ");
+      label.append(checkbox, description);
+      form.appendChild(label);
+      return { checkbox, account };
+    }));
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-950 disabled:opacity-50";
+    submit.textContent = "Объединить выбранные";
+    const message = document.createElement("p");
+    message.setAttribute("role", "status");
+    form.append(submit, message);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const accounts = choices.filter(({ checkbox }) => checkbox.checked).map(({ account }) => account);
+      if (accounts.length < 2) {
+        message.textContent = "Выберите хотя бы два аккаунта.";
+        return;
+      }
+      submit.disabled = true;
+      message.textContent = "Проверяем выбранные аккаунты…";
+      try {
+        const response = await fetch(API_BASE + "/merge_accounts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(accounts)
+        });
+        const data = await response.json();
+        if (!response.ok || !data.merged_player) {
+          throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось объединить аккаунты.");
+        }
+        message.textContent = "Объединённая карточка готова.";
+        loadMergedPlayerToCard(data.merged_player);
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    panel.append(summary, form);
+    container.appendChild(panel);
+  }
+}
+
+async function doGlobalSearch(refresh) {
+  const request = refresh || { id: ++activeSearchRequest, attempt: 0 };
 
   const input = document.getElementById("global-search-input");
 
-  const query = (input ? input.value : "").trim();
+  const query = request.query ?? (input ? input.value : "").trim();
 
   if (query.length < 2) {
 
@@ -223,45 +333,49 @@ async function doGlobalSearch() {
 
 
   resultsBlock.classList.remove("hidden");
-
-  heading.innerText = "Поиск по запросу «" + query + "» во всех 3 лигах...";
-
-  cardsContainer.innerHTML = '<div class="text-center py-6 text-slate-400"><i class="fa-solid fa-spinner fa-spin text-2xl text-amber-400 mb-2"></i><div class="text-sm">Ищем игрока и проверяем все команды на сайтах Лиги 5х5, Лиги Старт и ФФГЭ...</div></div>';
-
-
-
+  if (!refresh) {
+    heading.innerText = "Поиск по четырём источникам";
+    cardsContainer.textContent = "Загружаем статистику игрока…";
+  }
   const data = await fetchWithFallback(API_BASE + "/search?q=" + encodeURIComponent(query));
-
-
-
+  if (request.id !== activeSearchRequest) return;
+  if (refresh && cardsContainer.querySelector("details[data-merge-profiles][open]")) return;
   if (!data || !data.results) {
-
-    cardsContainer.innerHTML = '<div class="text-center py-6 text-red-400 text-sm"><i class="fa-solid fa-triangle-exclamation mb-1"></i> Не удалось подключиться к серверу. Убедитесь, что server.py запущен.</div>';
-
+    if (!refresh) cardsContainer.textContent = "Не удалось загрузить результаты. Повторите поиск.";
     return;
-
   }
 
-
-
+  const sources = Object.values(data.source_status || {});
+  const pending = sources.some(source => source.refreshing);
   heading.innerText = "Найдено игроков: " + data.count + " по запросу «" + query + "»";
-
-
-
-  if (data.results.length === 0) {
-
-    cardsContainer.innerHTML = '<div class="text-center py-6 text-slate-400 text-sm">Игрок «' + query + '» не найден в открытых протоколах 3 лиг. Попробуйте ввести только фамилию.</div>';
-
-    return;
-
+  window.lastSearchResults = data.results;
+  cardsContainer.replaceChildren();
+  if (sources.length) {
+    const statusLine = document.createElement("div");
+    statusLine.className = "col-span-full text-xs text-slate-300";
+    statusLine.setAttribute("role", "status");
+    statusLine.textContent = sources.map(source =>
+      source.source_name + " — " + sourceStatusText(source)
+    ).join(" · ");
+    cardsContainer.appendChild(statusLine);
   }
-
-
-
-  window.lastSearchResults = data.results || [];
-
-  cardsContainer.innerHTML = "";
-
+  if (pending && request.attempt < 5) {
+    setTimeout(() => {
+      if (request.id === activeSearchRequest && !cardsContainer.querySelector("details[data-merge-profiles][open]")) {
+        doGlobalSearch({ id: request.id, attempt: request.attempt + 1, query });
+      }
+    }, 3000);
+  }
+  if (!data.results.length) {
+    const empty = document.createElement("div");
+    empty.className = "col-span-full text-center py-6 text-slate-400";
+    empty.textContent = pending ? "Результаты появятся по мере загрузки турниров."
+      : sources.some(source => !source.ok)
+        ? "В доступных данных игрок не найден. Часть источников недоступна."
+        : "Игрок не найден. Попробуйте поиск по фамилии.";
+    cardsContainer.appendChild(empty);
+  }
+  appendProfileMergeOptions(cardsContainer, data.results);
   data.results.forEach(player => {
 
     const cardEl = document.createElement("div");
@@ -282,9 +396,11 @@ async function doGlobalSearch() {
 
       if (sName.indexOf("Старт") !== -1) color = "bg-sky-500/20 text-sky-300 border-sky-500/30";
 
-      if (sName.indexOf("ФФГЭ") !== -1 || sName.indexOf("Наградион") !== -1) color = "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
+      if (sName.indexOf("ФФГЕ") !== -1 || sName.indexOf("Наградион") !== -1) color = "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
 
-      return '<span class="px-2 py-0.5 rounded text-[10px] font-bold border ' + color + '">' + sName + '</span>';
+      if (sName.indexOf("Екабайт") !== -1 || sName.indexOf("екабайт") !== -1) color = "bg-purple-500/20 text-purple-300 border-purple-500/30";
+
+      return '<span class="px-2 py-0.5 rounded text-[10px] font-bold border ' + color + '">' + escapePlayerText(sName) + '</span>';
 
     }).join(" ");
 
@@ -298,7 +414,7 @@ async function doGlobalSearch() {
 
       const t = player.all_teams[tname];
 
-      return '<span class="px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200">👕 <b>' + tname + '</b> <span class="text-amber-400 font-bold ml-1">' + t.matches + 'м, ' + t.goals + 'г</span></span>';
+      return '<span class="px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200">👕 <b>' + escapePlayerText(tname) + '</b> <span class="text-amber-400 font-bold ml-1">' + displayMatches(t) + 'м, ' + t.goals + 'г</span></span>';
 
     }).join(" ");
 
@@ -310,21 +426,21 @@ async function doGlobalSearch() {
 
       const accountsListHtml = player.accounts.map((acc, idx) => {
 
-        const accTeams = (acc.teams || []).map(t => t.team_name + " (" + t.matches + "м, " + t.goals + "г)").join(", ") || "Команда не указана";
+        const accTeams = (acc.teams || []).map(t => t.team_name + " (" + displayMatches(t) + "м, " + t.goals + "г)").join(", ") || "Команда не указана";
 
         return '<div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">' +
 
           '<div>' +
 
-            '<div class="font-bold text-white flex items-center gap-2"><span class="text-amber-400">Аккаунт #' + (acc.account_id || idx+1) + '</span><span class="text-slate-400 font-normal">(' + acc.source_name + ')</span></div>' +
+            '<div class="font-bold text-white flex items-center gap-2"><span class="text-amber-400">Аккаунт #' + escapePlayerText(acc.account_id || idx+1) + '</span><span class="text-slate-400 font-normal">(' + escapePlayerText(acc.source_name) + ')</span></div>' +
 
-            '<div class="text-slate-300 mt-1">👕 <b>Команды:</b> ' + accTeams + '</div>' +
+            '<div class="text-slate-300 mt-1">👕 <b>Команды:</b> ' + escapePlayerText(accTeams) + '</div>' +
 
-            '<div class="text-slate-400 mt-0.5">📊 ' + acc.matches + ' матчей · ' + acc.goals + ' голов · ' + acc.assists + ' ассистов · ' + acc.yellow_cards + ' ЖК</div>' +
+            '<div class="text-slate-400 mt-0.5">📊 ' + displayMatches(acc) + ' матчей · ' + acc.goals + ' голов · ' + displayAssists(acc) + ' ассистов · ' + acc.yellow_cards + ' ЖК</div>' +
 
           '</div>' +
 
-          '<button onclick="loadSingleAccountById(' + player.accounts[idx].account_id + ')" class="shrink-0 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg transition border border-slate-700 hover:border-amber-500/40">Загрузить только этот аккаунт</button>' +
+          '<button data-account-index="' + idx + '" class="shrink-0 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg transition border border-slate-700 hover:border-amber-500/40">Загрузить только этот аккаунт</button>' +
 
         '</div>';
 
@@ -336,9 +452,9 @@ async function doGlobalSearch() {
 
         '<div class="flex items-center justify-between flex-wrap gap-2 mb-3">' +
 
-          '<div class="text-xs font-bold text-amber-300 flex items-center gap-2"><i class="fa-solid fa-code-merge"></i> Найдено ' + player.accounts.length + ' аккаунта игрока «' + player.name + '». Вы можете объединить их в один общий профиль:</div>' +
+          '<div class="text-xs font-bold text-amber-300 flex items-center gap-2"><i class="fa-solid fa-code-merge"></i> Найдено ' + player.accounts.length + ' аккаунта игрока «' + escapePlayerText(player.name) + '». Вы можете объединить их в один общий профиль:</div>' +
 
-          '<button class="btn-merge-all px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs rounded-xl shadow transition active:scale-95 flex items-center gap-1.5"><i class="fa-solid fa-link"></i> Слить аккаунты (' + player.total_matches + 'и, ' + player.total_goals + 'г)</button>' +
+          '<button class="btn-merge-all px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs rounded-xl shadow transition active:scale-95 flex items-center gap-1.5"><i class="fa-solid fa-link"></i> Слить аккаунты (' + displayMatches(player, "total_matches") + 'и, ' + player.total_goals + 'г)</button>' +
 
         '</div>' +
 
@@ -356,7 +472,7 @@ async function doGlobalSearch() {
 
         '<div class="flex items-center gap-2 flex-wrap mb-1.5">' +
 
-          '<h4 class="text-lg font-black text-white hover:text-amber-300 transition">' + (player.full_name || player.name) + '</h4>' +
+          '<h4 class="text-lg font-black text-white hover:text-amber-300 transition">' + escapePlayerText(player.full_name || player.name) + '</h4>' +
 
           '<div class="flex gap-1">' + leaguesBadges + '</div>' +
 
@@ -366,13 +482,14 @@ async function doGlobalSearch() {
 
         '<div class="text-xs text-slate-300 mb-2">' +
 
-          '<span class="text-amber-400 font-bold">' + player.total_matches + '</span> матчей · ' +
+          '<span class="text-amber-400 font-bold">' + displayMatches(player, "total_matches") + '</span> матчей · ' +
+          (player.protocol_matches > 0 ? 'В протоколах: ' + player.protocol_matches + ' · ' : '') +
 
           '<span class="text-amber-400 font-bold">' + player.total_goals + '</span> голов · ' +
 
-          '<span class="text-sky-400 font-bold">' + player.total_assists + '</span> пасов · ' +
+          '<span class="text-sky-400 font-bold">' + displayAssists(player, "total_assists") + '</span> пасов · ' +
 
-          '<span class="text-slate-400 font-bold">Г+П: ' + player.total_pts + '</span> · ' +
+          '<span class="text-slate-400 font-bold">Г+П: ' + (player.assists_known === false ? "—" : player.total_pts) + '</span> · ' +
 
           '<span class="text-yellow-400 font-bold">ЖК: ' + player.total_yellow_cards + '</span>' +
 
@@ -410,6 +527,9 @@ async function doGlobalSearch() {
 
 
 
+    cardEl.querySelectorAll("[data-account-index]").forEach(button => {
+      button.onclick = () => loadSingleAccount(player, player.accounts[Number(button.dataset.accountIndex)]);
+    });
     cardsContainer.appendChild(cardEl);
 
   });
@@ -436,24 +556,6 @@ function mergeAndLoadPlayer(player) {
 
 
 
-  // Строгая проверка совпадения ФИО
-
-  const baseName = player.name.trim().toLowerCase();
-
-  for (let acc of player.accounts) {
-
-    if (player.name.trim().toLowerCase() !== baseName) {
-
-      alert("Слияние отклонено! Имена и фамилии не совпадают: нельзя объединить аккаунты разных людей!");
-
-      return;
-
-    }
-
-  }
-
-
-
   loadMergedPlayerToCard(player);
 
   alert("🔗 Успешно объединены " + player.accounts.length + " аккаунта игрока «" + player.name + "» со всеми его командами!");
@@ -462,61 +564,11 @@ function mergeAndLoadPlayer(player) {
 
 
 
-function loadSingleAccountById(accId) {
-
-  let foundPlayer = null;
-
-  let targetAcc = null;
-
-
-
-  const pool = (window.lastSearchResults || []);
-
-  for (let p of pool) {
-
-    if (p.accounts) {
-
-      const acc = p.accounts.find(a => String(a.account_id) === String(accId));
-
-      if (acc) {
-
-        foundPlayer = p;
-
-        targetAcc = acc;
-
-        break;
-
-      }
-
-    }
-
-  }
-
-
-
-  if (!targetAcc && currentActivePlayer && currentActivePlayer.accounts) {
-
-    targetAcc = currentActivePlayer.accounts.find(a => String(a.account_id) === String(accId));
-
-    if (targetAcc) foundPlayer = currentActivePlayer;
-
-  }
-
-
-
-  if (!targetAcc) {
-
-    alert("Аккаунт #" + accId + " не найден");
-
-    return;
-
-  }
-
-
-
+function loadSingleAccount(foundPlayer, targetAcc) {
   const singlePlayer = {
 
     name: foundPlayer.name,
+    accounts: [targetAcc],
 
     team: targetAcc.teams && targetAcc.teams.length > 0 ? targetAcc.teams[0].team_name : (targetAcc.source_name || "Команда"),
 
@@ -525,10 +577,12 @@ function loadSingleAccountById(accId) {
     sources_data: { [targetAcc.source_id]: targetAcc },
 
     total_matches: targetAcc.matches,
+    matches_known: targetAcc.matches_known,
 
     total_goals: targetAcc.goals,
 
     total_assists: targetAcc.assists,
+    assists_known: targetAcc.assists_known,
 
     total_yellow_cards: targetAcc.yellow_cards,
 
@@ -600,7 +654,9 @@ function loadMergedPlayerToCard(player) {
 
 
 
-  if (g / m >= 0.7 && g >= a) {
+  if (player.matches_known === false || !player.total_matches) {
+    smartPos = "ALA";
+  } else if (g / m >= 0.7 && g >= a) {
 
     smartPos = "PIV"; // Чистый бомбардир / столп
 
@@ -658,13 +714,13 @@ function loadMergedPlayerToCard(player) {
 
   applyStatsToInputs({
 
-    matches: player.total_matches,
+    matches: player.matches_known === false ? null : player.total_matches,
 
-    teamMatches: player.total_matches,
+    teamMatches: player.matches_known === false ? null : player.total_matches,
 
     goals: player.total_goals,
 
-    assists: player.total_assists,
+    assists: player.assists_known === false ? null : player.total_assists,
 
     yc: player.total_yellow_cards,
 
@@ -806,13 +862,13 @@ function selectCardTeam(teamName, player) {
 
     applyStatsToInputs({
 
-      matches: player.total_matches,
+      matches: player.matches_known === false ? null : player.total_matches,
 
-      teamMatches: player.total_matches,
+      teamMatches: player.matches_known === false ? null : player.total_matches,
 
       goals: player.total_goals,
 
-      assists: player.total_assists,
+      assists: player.assists_known === false ? null : player.total_assists,
 
       yc: player.total_yellow_cards,
 
@@ -834,13 +890,13 @@ function selectCardTeam(teamName, player) {
 
       applyStatsToInputs({
 
-        matches: tdata.matches,
+        matches: tdata.matches_known === false ? null : tdata.matches,
 
-        teamMatches: tdata.matches,
+        teamMatches: tdata.matches_known === false ? null : tdata.matches,
 
         goals: tdata.goals,
 
-        assists: tdata.assists,
+        assists: tdata.assists_known === false ? null : tdata.assists,
 
         yc: tdata.yellow_cards,
 
@@ -970,13 +1026,13 @@ function selectCardSource(sourceKey, player) {
 
     applyStatsToInputs({
 
-      matches: player.total_matches,
+      matches: player.matches_known === false ? null : player.total_matches,
 
-      teamMatches: player.total_matches,
+      teamMatches: player.matches_known === false ? null : player.total_matches,
 
       goals: player.total_goals,
 
-      assists: player.total_assists,
+      assists: player.assists_known === false ? null : player.total_assists,
 
       yc: player.total_yellow_cards,
 
@@ -996,13 +1052,13 @@ function selectCardSource(sourceKey, player) {
 
       applyStatsToInputs({
 
-        matches: sData.matches,
+        matches: sData.matches_known === false ? null : sData.matches,
 
-        teamMatches: sData.matches,
+        teamMatches: sData.matches_known === false ? null : sData.matches,
 
         goals: sData.goals,
 
-        assists: sData.assists,
+        assists: sData.assists_known === false ? null : sData.assists,
 
         yc: sData.yellow_cards,
 
@@ -1026,13 +1082,13 @@ function selectCardSource(sourceKey, player) {
 
 function applyStatsToInputs(s) {
 
-  document.getElementById("input-matches").value = s.matches;
+  document.getElementById("input-matches").value = s.matches ?? "";
 
-  document.getElementById("input-team-matches").value = s.teamMatches || s.matches;
+  document.getElementById("input-team-matches").value = s.teamMatches ?? s.matches ?? "";
 
   document.getElementById("input-goals").value = s.goals;
 
-  document.getElementById("input-assists").value = s.assists;
+  document.getElementById("input-assists").value = s.assists ?? "";
 
   document.getElementById("input-yc").value = s.yc;
 
@@ -1062,13 +1118,15 @@ async function saveCurrentToFavorites() {
 
 
 
-  const matches = parseInt(document.getElementById("input-matches").value) || 0;
+  const matches = Number.isNaN(document.getElementById("input-matches").valueAsNumber)
+    ? null : document.getElementById("input-matches").valueAsNumber;
 
   const teamMatches = parseInt(document.getElementById("input-team-matches").value) || matches;
 
   const goals = parseInt(document.getElementById("input-goals").value) || 0;
 
-  const assists = parseInt(document.getElementById("input-assists").value) || 0;
+  const assistsValue = document.getElementById("input-assists").valueAsNumber;
+  const assists = Number.isFinite(assistsValue) ? assistsValue : null;
 
   const yc = parseInt(document.getElementById("input-yc").value) || 0;
 
@@ -1106,7 +1164,9 @@ async function saveCurrentToFavorites() {
 
       sources: activePlayerSources || {},
 
-      teams: activePlayerTeams || {}
+      teams: activePlayerTeams || {},
+      accounts: currentActivePlayer?.accounts || [],
+      full_name: currentActivePlayer?.full_name
 
     },
 
@@ -1164,13 +1224,13 @@ async function savePlayerDirectlyToFavorites(player) {
 
     avatar: "",
 
-    matches: player.total_matches,
+    matches: player.matches_known === false ? null : player.total_matches,
 
-    team_matches: player.total_matches,
+    team_matches: player.matches_known === false ? null : player.total_matches,
 
     goals: player.total_goals,
 
-    assists: player.total_assists,
+    assists: player.assists_known === false ? null : player.total_assists,
 
     yellow_cards: player.total_yellow_cards,
 
@@ -1182,7 +1242,9 @@ async function savePlayerDirectlyToFavorites(player) {
 
       sources: player.sources_data,
 
-      teams: player.all_teams
+      teams: player.all_teams,
+      accounts: player.accounts || [],
+      full_name: player.full_name
 
     },
 
@@ -1300,7 +1362,7 @@ async function loadFavoritesList() {
 
       '<div class="grid grid-cols-3 gap-2 my-3 text-center bg-slate-900/60 p-2.5 rounded-xl border border-slate-800/80 text-xs">' +
 
-        '<div><div class="text-slate-400 text-[10px] uppercase font-bold">Матчи</div><div class="font-black text-white">' + fav.matches + '</div></div>' +
+        '<div><div class="text-slate-400 text-[10px] uppercase font-bold">Матчи</div><div class="font-black text-white">' + displayMatches(fav) + '</div></div>' +
 
         '<div><div class="text-slate-400 text-[10px] uppercase font-bold">Голы</div><div class="font-black text-amber-400">' + fav.goals + '</div></div>' +
 
@@ -1349,6 +1411,8 @@ async function restoreFavoriteToCard(favId) {
   const restoredPlayer = {
 
     name: fav.name,
+    full_name: rawSourcesData.full_name || fav.name,
+    accounts: Array.isArray(rawSourcesData.accounts) ? rawSourcesData.accounts : [],
 
     team: fav.team || "",
 
@@ -1359,10 +1423,12 @@ async function restoreFavoriteToCard(favId) {
     sources_data: activePlayerSources,
 
     total_matches: fav.matches,
+    matches_known: fav.matches != null,
 
     total_goals: fav.goals,
 
     total_assists: fav.assists,
+    assists_known: fav.assists != null,
 
     total_yellow_cards: fav.yellow_cards,
 
@@ -1448,7 +1514,10 @@ async function loadSeasons(source) {
 
 
 
-async function loadPlayers(source, seasonId) {
+let leagueLoadRequest = 0;
+
+async function loadPlayers(source, seasonId, refresh) {
+  const request = refresh || { id: ++leagueLoadRequest, attempt: 0 };
 
   const playersList = document.getElementById("real-players-list");
 
@@ -1458,15 +1527,17 @@ async function loadPlayers(source, seasonId) {
 
 
 
-  if (loadingEl) loadingEl.classList.remove("hidden");
+  if (loadingEl && !refresh) loadingEl.classList.remove("hidden");
 
-  if (playersList) playersList.innerHTML = "";
+  if (playersList && !refresh) playersList.replaceChildren();
 
 
 
   const data = await fetchWithFallback(API_BASE + "/players?source=" + source + "&limit=100");
 
 
+
+  if (request.id !== leagueLoadRequest) return;
 
   if (loadingEl) loadingEl.classList.add("hidden");
 
@@ -1484,7 +1555,16 @@ async function loadPlayers(source, seasonId) {
 
   allRealPlayers = data.players;
 
-  if (countEl) countEl.textContent = data.count + " игроков";
+  const status = data.source_status;
+  if (countEl) countEl.textContent = data.count + " игроков" +
+    (status ? " · " + sourceStatusText(status) : "");
+  if (status?.refreshing && request.attempt < 5) {
+    setTimeout(() => {
+      if (request.id === leagueLoadRequest) {
+        loadPlayers(source, seasonId, { id: request.id, attempt: request.attempt + 1 });
+      }
+    }, 3000);
+  }
 
 
 
@@ -1516,7 +1596,7 @@ function renderPlayersList(players) {
 
 
 
-    const ptsPerMatch = p.matches > 0 ? ((p.goals + p.assists) / p.matches).toFixed(2) : "0.00";
+    const ptsPerMatch = p.assists_known !== false && p.matches_known !== false && p.matches > 0 ? ((p.goals + p.assists) / p.matches).toFixed(2) : "—";
 
     const rankColor = p.rank <= 3 ? "text-amber-400" : "text-slate-400";
 
@@ -1526,9 +1606,9 @@ function renderPlayersList(players) {
 
       '<div class="flex-1 min-w-0">' +
 
-        '<div class="font-bold text-white truncate group-hover:text-amber-300 transition text-sm">' + p.name + '</div>' +
+        '<div class="font-bold text-white truncate group-hover:text-amber-300 transition text-sm">' + escapePlayerText(p.name) + '</div>' +
 
-        '<div class="text-xs text-slate-500 mt-0.5">' + p.matches + ' матч. · <span class="text-amber-400 font-semibold">' + p.goals + ' г</span> · <span class="text-sky-400 font-semibold">' + p.assists + ' п</span> · <span class="text-slate-400">' + ptsPerMatch + ' г+п/м</span></div>' +
+        '<div class="text-xs text-slate-500 mt-0.5">' + displayMatches(p) + ' матч. · <span class="text-amber-400 font-semibold">' + p.goals + ' г</span> · <span class="text-sky-400 font-semibold">' + displayAssists(p) + ' п</span> · <span class="text-slate-400">' + ptsPerMatch + ' г+п/м</span></div>' +
 
       '</div>' +
 
@@ -1573,24 +1653,28 @@ function filterPlayers() {
 
 
 function loadRealPlayerToCard(player) {
-
+  currentActivePlayer = player.source_id && (player.account_id || player.player_id || player.player_url)
+    ? { ...player, accounts: [player] }
+    : null;
+  activePlayerSources = {};
+  activePlayerTeams = {};
+  activeTeamKey = activeSourceKey = "all";
+  document.getElementById("input-avatar").value = player.avatar || DEFAULT_AVATAR;
+  document.getElementById("card-avatar").src = player.avatar || DEFAULT_AVATAR;
   document.getElementById("input-name").value = player.name;
-
-  document.getElementById("input-team").value = player.source_name || "Лига";
-
-  document.getElementById("input-matches").value = player.matches;
-
-  document.getElementById("input-team-matches").value = player.matches;
-
+  document.getElementById("input-team").value = player.team || player.source_name || "Лига";
+  document.getElementById("input-matches").value = player.matches_known === false ? "" : player.matches;
+  document.getElementById("input-team-matches").value = player.matches_known === false ? "" : player.matches;
   document.getElementById("input-goals").value = player.goals;
-
-  document.getElementById("input-assists").value = player.assists;
-
+  document.getElementById("input-assists").value = player.assists_known === false ? "" : player.assists;
   document.getElementById("input-yc").value = player.yellow_cards;
-
   document.getElementById("input-rc").value = player.red_cards;
-
   document.getElementById("input-mvp").value = player.mvp_count || 0;
+
+  if (player.avatar) {
+    const avImg = document.getElementById("card-avatar");
+    if (avImg) avImg.src = player.avatar;
+  }
 
 
 
@@ -1866,6 +1950,57 @@ function switchTab(tabId) {
 
   }
 
+  if (tabId === "player-card") updateCareerButton();
+  if (tabId === "staff") openMatchStaff();
+  if (tabId === "imports") window.FutsalImports?.open();
+
+}
+
+function selectedCareerPlayer() {
+  const player = currentActivePlayer;
+  if (!player?.name) return null;
+  const name = document.getElementById("input-name")?.value;
+  const compare = (value) => String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+  if (compare(name) !== compare(player.name)) return null;
+
+  const accounts = player.accounts?.length ? player.accounts : Object.values(player.sources_data || {});
+  const confirmed = accounts.filter((entry) => entry?.source_id &&
+    (entry.account_id || entry.player_id || entry.player_url));
+  return confirmed.length ? { ...player, accounts: confirmed } : null;
+}
+
+function updateCareerButton() {
+  const button = document.getElementById("open-player-career");
+  if (button) button.hidden = !selectedCareerPlayer();
+}
+
+function openPlayerCareer() {
+  const player = selectedCareerPlayer();
+  if (!player || !window.FutsalCareer) return;
+  switchTab("career");
+  window.FutsalCareer.open(player);
+}
+
+document.getElementById("input-name")?.addEventListener("input", updateCareerButton);
+document.addEventListener("DOMContentLoaded", updateCareerButton);
+
+function openMatchStaff() {
+  if (!window.FutsalStaff) return;
+  // Pull the currently saved five even if the lineup tab has not been opened.
+  let lineup = currentLineup;
+  let formation = currentLineupFormationKey;
+  try {
+    const saved = JSON.parse(localStorage.getItem("futsal_lineup_5x5") || "null");
+    if (Array.isArray(saved) && saved.length === 5) lineup = saved;
+    const savedFormation = localStorage.getItem("futsal_lineup_formation");
+    if (FORMATIONS[savedFormation]) formation = savedFormation;
+  } catch (_) {
+    // An old or invalid local cache should not block the staff screen.
+  }
+  window.FutsalStaff.open({
+    lineup, formation, formations: FORMATIONS, players: cachedBenchFavorites,
+    teams: PRESET_TEAMS, ratings: calculateTeamRatings
+  });
 }
 
 
@@ -1877,6 +2012,13 @@ function loadPreset(key) {
   const p = presets[key];
 
   if (!p) return;
+
+  currentActivePlayer = null;
+  activePlayerSources = {};
+  activePlayerTeams = {};
+  activeTeamKey = activeSourceKey = "all";
+  const careerButton = document.getElementById("open-player-career");
+  if (careerButton) careerButton.hidden = true;
 
 
 
@@ -1936,7 +2078,10 @@ function recalcCard() {
 
 
 
-  const matches = Math.max(1, parseInt(document.getElementById("input-matches").value) || 1);
+  const played = document.getElementById("input-matches").valueAsNumber;
+  const assistsInput = document.getElementById("input-assists").valueAsNumber;
+  const canRate = played > 0 && Number.isFinite(assistsInput);
+  const matches = canRate ? played : 1;
 
   const teamMatches = Math.max(matches, parseInt(document.getElementById("input-team-matches").value) || matches);
 
@@ -1960,11 +2105,11 @@ function recalcCard() {
 
 
 
-  document.getElementById("val-matches").innerText = matches + " / " + teamMatches;
+  document.getElementById("val-matches").innerText = played > 0 ? played + " / " + Math.max(played, teamMatches) : (played === 0 ? "0" : "Нет данных");
 
   document.getElementById("val-goals").innerText = goals;
 
-  document.getElementById("val-assists").innerText = assists;
+  document.getElementById("val-assists").innerText = Number.isFinite(assistsInput) ? assists : "—";
 
   document.getElementById("val-yc").innerText = yc;
 
@@ -1989,94 +2134,50 @@ function recalcCard() {
   // FIN (Киллер): goals/match. 0->40 | 0.5->62 | 1->84 | 1.5->99+
 
   const gPerMatch = goals / matches;
-
-  let fin = clamp(Math.round(40 + gPerMatch * 44) + (flagBackpost ? 3 : 0));
-
-
-
-  // VIS (Плеймейкер): assists/match. 0->40 | 0.5->65 | 1->90 | 1.2->99
-
   const aPerMatch = assists / matches;
-
-  let vis = clamp(Math.round(40 + aPerMatch * 50));
-
-
-
-  // IMP (Влияние): (g+a)/match. 0->40 | 1->62 | 2->84 | 2.7->99
-
   const ptsPerMatch = (goals + assists) / matches;
+  const foulRate = (yc * 8 + rc * 18) / matches;
 
-  let imp = clamp(Math.round(40 + ptsPerMatch * 22) + (mvp >= 3 ? 3 : 0));
+  // Сбалансированные формулы FUT (35-99): реалистичный любительский футзал 5х5
+  // FIN (Киллерский инстинкт): голы за игру (0 -> 50 | 0.3 -> 70 | 0.55 -> 85 | 0.85 -> 95 | 1.0+ -> 99)
+  let fin = clamp(Math.round(50 + Math.pow(gPerMatch, 0.78) * 52) + (flagBackpost ? 2 : 0));
 
+  // VIS (Видение / Плеймейкер): ассисты за игру (0 -> 50 | 0.3 -> 70 | 0.625 -> 86 | 0.85 -> 95 | 1.0+ -> 99)
+  let vis = clamp(Math.round(50 + Math.pow(aPerMatch, 0.78) * 52));
 
+  // IMP (Влияние на результат): очки (гол+пас) за матч + бонус за MVP
+  const mvpBonus = Math.min(3, Math.round(mvp * 0.6));
+  let imp = clamp(Math.round(50 + Math.pow(ptsPerMatch, 0.82) * 31) + mvpBonus);
 
-  // DISC (Дисциплина): inversely proportional to cards per match
+  // DISC (Дисциплина): обратная шкала от карточек за игру (0 карточек -> 96 | редкие ЖК -> 87-92)
+  let disc = clamp(Math.round(96 - foulRate * 7.5));
 
-  // 0 cards -> 99 | 0.5 YC/match -> ~79 | 1 YC/match -> ~59 | RC -18 penalty
+  // EXP (Опыт / Карьера): логарифмическая шкала матчей (5 -> 55 | 25 -> 69 | 60 -> 79 | 100 -> 87 | 144 -> 91 | 200+ -> 97)
+  let exp = clamp(Math.round(46 + Math.pow(matches, 0.47) * 4.4));
 
-  const foulRate = (yc * 10 + rc * 18) / matches;
-
-  let disc = clamp(Math.round(99 - foulRate * 8));
-
-
-
-  // EXP (Опыт): career match count. 5->55 | 25->72 | 60->84 | 120->93 | 200->99
-
-  // Uses cube-root-like curve to avoid early saturation
-
-  let exp = clamp(Math.round(40 + Math.pow(matches, 0.52) * 12));
-
-
-
-  // THR (Угроза): dual-threat score - rewards players who BOTH score AND assist.
-
-  // Pure scorer or pure assister get moderate rating; balanced dual-threat gets top marks.
-
-  // 0g 0a/m -> 40 | pure 1g/m -> 68 | pure 1a/m -> 58 | balanced 0.8g+0.6a -> ~85 | elite 1.2g+0.8a -> 99
-
-  let thr = clamp(Math.round(40 + gPerMatch * 28 + aPerMatch * 18 + Math.min(gPerMatch, aPerMatch) * 20));
-
-
+  // THR (Двусторонняя угроза / Dual-Threat): награда за гармонию голов и ассистов
+  let thr = clamp(Math.round(48 + gPerMatch * 30 + aPerMatch * 24 + Math.min(gPerMatch, aPerMatch) * 24));
 
   fin = clamp(fin);
-
   vis = clamp(vis);
-
   imp = clamp(imp);
-
   disc = clamp(disc);
-
   exp = clamp(exp);
-
   thr = clamp(thr);
 
-
-
   let ovr = 75;
-
   if (pos === "PIV") {
-
-    ovr = Math.round(fin * 0.30 + imp * 0.25 + thr * 0.20 + vis * 0.15 + exp * 0.10);
-
+    ovr = Math.round(fin * 0.35 + imp * 0.25 + thr * 0.20 + vis * 0.10 + exp * 0.10);
   } else if (pos === "ALA") {
-
-    ovr = Math.round(vis * 0.30 + imp * 0.25 + thr * 0.20 + fin * 0.15 + exp * 0.10);
-
+    ovr = Math.round(vis * 0.28 + imp * 0.25 + thr * 0.22 + fin * 0.15 + exp * 0.10);
   } else if (pos === "FIX") {
-
-    ovr = Math.round(disc * 0.30 + exp * 0.20 + imp * 0.20 + thr * 0.15 + vis * 0.15);
-
+    ovr = Math.round(disc * 0.30 + exp * 0.22 + imp * 0.20 + thr * 0.15 + vis * 0.13);
   } else if (pos === "GK") {
-
-    ovr = Math.round(disc * 0.35 + thr * 0.25 + exp * 0.20 + (flagFifth ? vis * 0.20 : 15));
-
+    ovr = Math.round(disc * 0.35 + exp * 0.25 + thr * 0.15 + (flagFifth ? Math.round(vis * 0.15 + 15) : 25));
   }
-
   ovr = clamp(ovr);
 
-
-
-    document.getElementById("card-ovr").innerText = ovr;
+  document.getElementById("card-ovr").innerText = canRate ? ovr : "—";
   document.getElementById("card-pos").innerText = pos;
 
   // Динамический адаптивный размер шрифта имени: длинные имена (например, "Решетов Александр") больше не обрезаются
@@ -2128,20 +2229,27 @@ function recalcCard() {
 
 
 
-  document.getElementById("stat-fin").innerText = fin;
+  document.getElementById("stat-fin").innerText = canRate ? fin : "—";
 
-  document.getElementById("stat-vis").innerText = vis;
+  document.getElementById("stat-vis").innerText = canRate ? vis : "—";
 
-  document.getElementById("stat-imp").innerText = imp;
+  document.getElementById("stat-imp").innerText = canRate ? imp : "—";
 
-  document.getElementById("stat-disc").innerText = disc;
+  document.getElementById("stat-disc").innerText = canRate ? disc : "—";
 
-  document.getElementById("stat-att").innerText = exp;
+  document.getElementById("stat-att").innerText = canRate ? exp : "—";
 
-  document.getElementById("stat-clutch").innerText = thr;
+  document.getElementById("stat-clutch").innerText = canRate ? thr : "—";
 
 
 
+  if (!canRate) {
+    document.getElementById("card-badges-container").replaceChildren();
+    document.getElementById("scout-summary").textContent = "Для рейтинга нужны данные о сыгранных матчах и голевых передачах.";
+    updateRadar([null, null, null, null, null, null]);
+    saveCardStateToStorage();
+    return;
+  }
   updateBadges({
 
     pos: pos, goals: goals, assists: assists, matches: matches, teamMatches: teamMatches, yc: yc, rc: rc, mvp: mvp,
@@ -2484,49 +2592,494 @@ function initTiltEffect() {
 
 
 
-function exportCard() {
+// =============================================================================
+// ПРОФЕССИОНАЛЬНЫЙ ЭКСПОРТ КАРТОЧКИ: CANVAS 2D ULTRA-HD + HTML2CANVAS ONCLONE FALLBACK
+// =============================================================================
 
-  const card = document.getElementById("fut-card");
-
-  const origTransform = card.style.transform;
-
-  card.style.transform = "none";
-
-
-
-  html2canvas(card, {
-
-    scale: 3,
-
-    backgroundColor: null,
-
-    useCORS: true
-
-  }).then(canvas => {
-
-    card.style.transform = origTransform;
-
-    const link = document.createElement("a");
-
-    link.download = "futsal-card-" + document.getElementById("card-name").innerText.toLowerCase().replace(/\s+/g, "_") + ".png";
-
-    link.href = canvas.toDataURL("image/png");
-
-    link.click();
-
-    confetti({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
-
-  }).catch(err => {
-
-    card.style.transform = origTransform;
-
-    alert("Не удалось экспортировать картинку: " + err);
-
-  });
-
+function drawCanvasRoundRect(ctx, x, y, width, height, radius) {
+  if (ctx.roundRect) {
+    ctx.roundRect(x, y, width, height, radius);
+  } else {
+    const r = typeof radius === "number" ? [radius, radius, radius, radius] : radius;
+    ctx.moveTo(x + r[0], y);
+    ctx.lineTo(x + width - r[1], y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r[1]);
+    ctx.lineTo(x + width, y + height - r[2]);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r[2], y + height);
+    ctx.lineTo(x + r[3], y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r[3]);
+    ctx.lineTo(x, y + r[0]);
+    ctx.quadraticCurveTo(x, y, x + r[0], y);
+  }
 }
 
+function drawImageCover(ctx, img, x, y, w, h) {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  if (!nw || !nh) return;
+  const ratio = Math.max(w / nw, h / nh);
+  const sw = w / ratio;
+  const sh = h / ratio;
+  const sx = (nw - sw) / 2;
+  const sy = (nh - sh) * 0.15; // лёгкое смещение вверх для идеального портрета
+  ctx.drawImage(img, Math.max(0, sx), Math.max(0, sy), sw, sh, x, y, w, h);
+}
 
+function drawGoldDivider(ctx, x, y, w) {
+  const grad = ctx.createLinearGradient(x, y, x + w, y);
+  grad.addColorStop(0, "rgba(212, 175, 55, 0)");
+  grad.addColorStop(0.2, "rgba(212, 175, 55, 0.5)");
+  grad.addColorStop(0.5, "rgba(255, 243, 196, 0.95)");
+  grad.addColorStop(0.8, "rgba(212, 175, 55, 0.5)");
+  grad.addColorStop(1, "rgba(212, 175, 55, 0)");
+
+  ctx.save();
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.stroke();
+
+  // Золотой алмаз в центре
+  const cx = x + w / 2;
+  ctx.fillStyle = "#fbd45d";
+  ctx.shadowColor = "rgba(245, 158, 11, 0.6)";
+  ctx.shadowBlur = 6;
+  ctx.beginPath();
+  ctx.moveTo(cx, y - 6);
+  ctx.lineTo(cx + 6, y);
+  ctx.lineTo(cx, y + 6);
+  ctx.lineTo(cx - 6, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStatRowItem(ctx, startX, endX, y, stat) {
+  ctx.save();
+  // Большое число на левом краю ячейки
+  ctx.font = "900 48px 'Montserrat', system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  const numGrad = ctx.createLinearGradient(0, y - 22, 0, y + 22);
+  numGrad.addColorStop(0, "#ffffff");
+  numGrad.addColorStop(0.45, "#fff0be");
+  numGrad.addColorStop(0.75, "#fbd45d");
+  numGrad.addColorStop(1, "#d49e1a");
+  ctx.fillStyle = numGrad;
+  ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 3;
+  ctx.fillText(stat.val, startX, y);
+
+  // Название стата и подпись на правом краю
+  ctx.textAlign = "right";
+  ctx.shadowBlur = 4;
+  ctx.font = "900 27px system-ui, sans-serif";
+  ctx.fillStyle = "#fef08a";
+  ctx.fillText(stat.label, endX, y - 11);
+
+  ctx.font = "600 18px system-ui, sans-serif";
+  ctx.fillStyle = "#94a3b8";
+  ctx.fillText(stat.desc, endX, y + 16);
+  ctx.restore();
+}
+
+async function renderCardToCanvasUltraHd() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1050;
+  canvas.height = 1560;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  // Сбор данных из DOM
+  const name = (document.getElementById("card-name")?.innerText || "Игрок").trim();
+  const team = (document.getElementById("card-team")?.innerText || "Команда").trim();
+  const teamShort = (document.getElementById("card-team-short")?.innerText || team.split(" ")[0] || "5х5").trim();
+  const ovr = (document.getElementById("card-ovr")?.innerText || "85").trim();
+  const pos = (document.getElementById("card-pos")?.innerText || "ALA").trim();
+  const posTitle = (document.getElementById("card-role-title")?.innerText || "Бровка / Универсал").trim();
+  const flag = (document.getElementById("card-flag")?.innerText || "🇷🇺").trim();
+
+  const fin = (document.getElementById("stat-fin")?.innerText || "85").trim();
+  const vis = (document.getElementById("stat-vis")?.innerText || "86").trim();
+  const imp = (document.getElementById("stat-imp")?.innerText || "88").trim();
+  const disc = (document.getElementById("stat-disc")?.innerText || "87").trim();
+  const exp = (document.getElementById("stat-att")?.innerText || "91").trim();
+  const thr = (document.getElementById("stat-clutch")?.innerText || "93").trim();
+
+  const avatarImg = document.getElementById("card-avatar");
+  const badgeEls = Array.from(document.querySelectorAll("#card-badges-container .futsal-badge"));
+  const badges = badgeEls.map(b => b.innerText.trim()).filter(Boolean);
+
+  // Координаты карточки с отступом для мягкого свечения
+  const cardX = 40, cardY = 40, cardW = 970, cardH = 1480, radius = 60;
+
+  // 1. Внешнее золотое неоновое свечение (soft aura)
+  ctx.save();
+  ctx.shadowColor = "rgba(245, 158, 11, 0.4)";
+  ctx.shadowBlur = 38;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 12;
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, cardX, cardY, cardW, cardH, radius);
+  ctx.fillStyle = "#1e1b18";
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Основное тело карточки с маской
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, cardX, cardY, cardW, cardH, radius);
+  ctx.clip();
+
+  // Благородный тёмно-карбоновый градиент
+  const bgGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+  bgGrad.addColorStop(0.0, "#231f1a");
+  bgGrad.addColorStop(0.25, "#2a241d");
+  bgGrad.addColorStop(0.65, "#151412");
+  bgGrad.addColorStop(1.0, "#0a0908");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(cardX, cardY, cardW, cardH);
+
+  // Геометрическая футзальная сетка (subtle diamond lines)
+  ctx.strokeStyle = "rgba(212, 175, 55, 0.04)";
+  ctx.lineWidth = 2;
+  for (let i = -cardH; i < cardW + cardH; i += 70) {
+    ctx.beginPath();
+    ctx.moveTo(cardX + i, cardY);
+    ctx.lineTo(cardX + i + 450, cardY + cardH);
+    ctx.stroke();
+  }
+
+  // Мягкий золотистый луч света (не создает белых мутных пятен)
+  const sheenGrad = ctx.createLinearGradient(cardX + 100, cardY, cardX + cardW * 0.7, cardY + cardH * 0.55);
+  sheenGrad.addColorStop(0.0, "rgba(255, 245, 210, 0.12)");
+  sheenGrad.addColorStop(0.35, "rgba(212, 175, 55, 0.05)");
+  sheenGrad.addColorStop(0.7, "transparent");
+  ctx.fillStyle = sheenGrad;
+  ctx.fillRect(cardX, cardY, cardW, cardH);
+
+  // 3. Фото игрока (правый верхний блок)
+  const photoX = cardX + 460;
+  const photoY = cardY + 50;
+  const photoW = 460;
+  const photoH = 550;
+  const photoR = 40;
+
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, photoX, photoY, photoW, photoH, photoR);
+  ctx.fillStyle = "#0c1222";
+  ctx.fill();
+  ctx.clip();
+
+  if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+    drawImageCover(ctx, avatarImg, photoX, photoY, photoW, photoH);
+  } else {
+    // Стильный силуэт если фото отсутствует
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath();
+    ctx.arc(photoX + photoW / 2, photoY + photoH * 0.38, 75, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(photoX + photoW / 2, photoY + photoH * 1.05, 160, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Плавный нижний градиент угасания портрета в тёмную карточку
+  const fadeGrad = ctx.createLinearGradient(photoX, photoY + photoH * 0.5, photoX, photoY + photoH);
+  fadeGrad.addColorStop(0, "rgba(10, 9, 8, 0)");
+  fadeGrad.addColorStop(0.8, "rgba(10, 9, 8, 0.75)");
+  fadeGrad.addColorStop(1, "rgba(10, 9, 8, 0.98)");
+  ctx.fillStyle = fadeGrad;
+  ctx.fillRect(photoX, photoY + photoH * 0.5, photoW, photoH * 0.5);
+  ctx.restore();
+
+  // Рамка фото
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, photoX, photoY, photoW, photoH, photoR);
+  ctx.strokeStyle = "rgba(212, 175, 55, 0.35)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.restore();
+
+  // 4. Левый верхний блок: OVR, Позиция, Роль, Флаг, Команда
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 5;
+
+  // Большой рейтинг OVR
+  ctx.font = "900 135px 'Montserrat', system-ui, -apple-system, sans-serif";
+  const ovrGrad = ctx.createLinearGradient(0, cardY + 50, 0, cardY + 185);
+  ovrGrad.addColorStop(0.0, "#ffffff");
+  ovrGrad.addColorStop(0.4, "#fff0be");
+  ovrGrad.addColorStop(0.7, "#fbd45d");
+  ovrGrad.addColorStop(1.0, "#d49e1a");
+  ctx.fillStyle = ovrGrad;
+  ctx.fillText(ovr, cardX + 60, cardY + 50);
+
+  // Позиция игрока (ALA, PIV, FIX, GK)
+  ctx.font = "900 52px 'Montserrat', system-ui, sans-serif";
+  ctx.fillText(pos, cardX + 60, cardY + 195);
+
+  // Название амплуа на русском
+  ctx.shadowBlur = 4;
+  ctx.font = "800 21px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(253, 230, 138, 0.85)";
+  ctx.fillText(posTitle.toUpperCase(), cardX + 60, cardY + 260);
+
+  // Флаг
+  ctx.font = "46px 'Segoe UI Emoji', sans-serif";
+  ctx.fillText(flag || "🇷🇺", cardX + 60, cardY + 315);
+
+  // Короткое имя команды
+  ctx.font = "800 26px system-ui, sans-serif";
+  ctx.fillStyle = "#cbd5e1";
+  ctx.fillText((teamShort || "5Х5").toUpperCase(), cardX + 60, cardY + 380);
+  ctx.restore();
+
+  // 5. Имя игрока и клуб с золотыми разделителями
+  const divY1 = cardY + 625;
+  const divY2 = cardY + 760;
+
+  drawGoldDivider(ctx, cardX + 50, divY1, cardW - 100);
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.95)";
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 4;
+
+  const nameUpper = (name || "ИГРОК").toUpperCase();
+  const nameLen = nameUpper.length;
+  let nameFontSize = 56;
+  if (nameLen > 24) nameFontSize = 34;
+  else if (nameLen > 18) nameFontSize = 40;
+  else if (nameLen > 13) nameFontSize = 46;
+
+  ctx.font = `900 ${nameFontSize}px 'Montserrat', system-ui, -apple-system, sans-serif`;
+  const nameGrad = ctx.createLinearGradient(0, divY1 + 15, 0, divY1 + 75);
+  nameGrad.addColorStop(0.0, "#ffffff");
+  nameGrad.addColorStop(0.35, "#fff0be");
+  nameGrad.addColorStop(0.7, "#fbd45d");
+  nameGrad.addColorStop(1.0, "#d49e1a");
+  ctx.fillStyle = nameGrad;
+  ctx.fillText(nameUpper, cardX + cardW / 2, divY1 + 46);
+
+  ctx.shadowBlur = 4;
+  ctx.font = "800 23px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(253, 230, 138, 0.9)";
+  ctx.fillText((team || "КОМАНДА").toUpperCase(), cardX + cardW / 2, divY1 + 96);
+  ctx.restore();
+
+  drawGoldDivider(ctx, cardX + 50, divY2, cardW - 100);
+
+  // 6. Блок характеристик 5х5 (Frosted glass carbon panel)
+  const statsX = cardX + 50;
+  const statsY = divY2 + 25;
+  const statsW = cardW - 100;
+  const statsH = 360;
+  const statsR = 30;
+
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, statsX, statsY, statsW, statsH, statsR);
+  ctx.fillStyle = "rgba(5, 8, 16, 0.78)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(212, 175, 55, 0.28)";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Разделители внутри таблицы статов
+  ctx.strokeStyle = "rgba(212, 175, 55, 0.15)";
+  ctx.lineWidth = 1.5;
+  // Вертикальная центральная линия
+  ctx.beginPath();
+  ctx.moveTo(statsX + statsW / 2, statsY + 15);
+  ctx.lineTo(statsX + statsW / 2, statsY + statsH - 15);
+  ctx.stroke();
+  // Горизонтальные линии строк
+  ctx.beginPath();
+  ctx.moveTo(statsX + 25, statsY + 120);
+  ctx.lineTo(statsX + statsW - 25, statsY + 120);
+  ctx.moveTo(statsX + 25, statsY + 240);
+  ctx.lineTo(statsX + statsW - 25, statsY + 240);
+  ctx.stroke();
+
+  // 6 характеристик
+  const statRows = [
+    { col1: { val: fin, label: "FIN", desc: "(Голы)" },       col2: { val: vis, label: "VIS", desc: "(Плеймейкер)" } },
+    { col1: { val: imp, label: "IMP", desc: "(Влияние)" },    col2: { val: disc, label: "DISC", desc: "(Фолы)" } },
+    { col1: { val: exp, label: "EXP", desc: "(Опыт)" },       col2: { val: thr, label: "THR", desc: "(Угроза)" } }
+  ];
+
+  statRows.forEach((row, idx) => {
+    const rowY = statsY + 40 + idx * 120;
+    drawStatRowItem(ctx, statsX + 35, statsX + statsW / 2 - 35, rowY, row.col1);
+    drawStatRowItem(ctx, statsX + statsW / 2 + 35, statsX + statsW - 35, rowY, row.col2);
+  });
+  ctx.restore();
+
+  // 7. Бейджи достижений футзала (Pill badges)
+  const badgesY = statsY + statsH + 26;
+  if (badges.length > 0) {
+    ctx.save();
+    ctx.font = "800 18px system-ui, sans-serif";
+    const badgePadX = 14;
+    const badgeHeight = 36;
+    const badgeSpacing = 10;
+
+    // Вычисляем ширину всех бейджей
+    const badgeWidths = badges.map(b => ctx.measureText(b).width + badgePadX * 2);
+    const totalW = badgeWidths.reduce((a, b) => a + b, 0) + (badges.length - 1) * badgeSpacing;
+    let curX = cardX + (cardW - totalW) / 2;
+
+    // Если не влезают в одну строку, центрируем с масштабированием
+    if (totalW > cardW - 60) {
+      curX = cardX + 30;
+    }
+
+    badges.forEach((bText, idx) => {
+      const bW = badgeWidths[idx];
+      ctx.beginPath();
+      drawCanvasRoundRect(ctx, curX, badgesY, bW, badgeHeight, 18);
+      ctx.fillStyle = "rgba(245, 158, 11, 0.16)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = "#fef08a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.8)";
+      ctx.shadowBlur = 4;
+      ctx.fillText(bText, curX + bW / 2, badgesY + badgeHeight / 2);
+
+      curX += bW + badgeSpacing;
+    });
+    ctx.restore();
+  }
+
+  // 8. Нижний фирменный водяной знак
+  ctx.save();
+  ctx.font = "800 16px 'Montserrat', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(212, 175, 55, 0.45)";
+  ctx.fillText("★  FUTSAL SCOUT HUB  ·  5x5 SPECIAL EDITION  ★", cardX + cardW / 2, cardY + cardH - 22);
+  ctx.restore();
+
+  // 9. Внутренняя тонкая золотая окантовка (authentic FIFA frame)
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, cardX + 12, cardY + 12, cardW - 24, cardH - 24, radius - 8);
+  ctx.strokeStyle = "rgba(212, 175, 55, 0.24)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // 10. Внешняя металлическая золотая рамка 7px
+  ctx.save();
+  ctx.beginPath();
+  drawCanvasRoundRect(ctx, cardX, cardY, cardW, cardH, radius);
+  const borderGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+  borderGrad.addColorStop(0.0, "#d4af37");
+  borderGrad.addColorStop(0.2, "#fff3c4");
+  borderGrad.addColorStop(0.45, "#b8860b");
+  borderGrad.addColorStop(0.7, "#fbd45d");
+  borderGrad.addColorStop(1.0, "#d4af37");
+  ctx.strokeStyle = borderGrad;
+  ctx.lineWidth = 7;
+  ctx.stroke();
+  ctx.restore();
+
+  // Конец маски карточки
+  ctx.restore();
+
+  return canvas;
+}
+
+async function exportCard() {
+  const card = document.getElementById("fut-card");
+  const rawName = document.getElementById("card-name")?.innerText || "futsal_player";
+  const fileName = "futsal-card-" + rawName.trim().toLowerCase().replace(/\s+/g, "_") + ".png";
+
+  try {
+    // 1. Попытка создания студийного PNG через Canvas 2D движок (гарантирует идеальное качество и четкость)
+    const canvas = await renderCardToCanvasUltraHd();
+
+    // Проверка на tainted canvas при конвертации в blob
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        throw new Error("Не удалось создать Blob через Canvas 2D");
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.download = fileName;
+      link.href = url;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      confetti({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
+    }, "image/png", 1.0);
+  } catch (canvasErr) {
+    console.warn("Canvas 2D render fallback to html2canvas onclone:", canvasErr);
+
+    // 2. Fallback через html2canvas с идеальным клонированием DOM (скрывает блик и чинит золотой шрифт)
+    const origTransform = card.style.transform;
+    card.style.transform = "none";
+
+    html2canvas(card, {
+      scale: 3,
+      backgroundColor: null,
+      useCORS: true,
+      allowTaint: true,
+      onclone: (clonedDoc) => {
+        // Убираем блик, который в html2canvas превращался в мутное белое пятно
+        const glare = clonedDoc.querySelector(".card-glare");
+        if (glare) glare.style.display = "none";
+
+        // Скрываем оверлей с камерой
+        clonedDoc.querySelectorAll(".group\\/photo > div").forEach(d => {
+          if (d.innerText && d.innerText.includes("Сменить фото")) {
+            d.style.display = "none";
+          }
+        });
+
+        // Заменяем сломанный в html2canvas -webkit-background-clip: text на четкий золотой цвет с тенью
+        clonedDoc.querySelectorAll(".card-text-gold").forEach(el => {
+          el.style.background = "none";
+          el.style.webkitBackgroundClip = "unset";
+          el.style.webkitTextFillColor = "initial";
+          el.style.color = "#fbd45d";
+          el.style.textShadow = "0 2px 4px rgba(0,0,0,0.9), 0 0 10px rgba(245,158,11,0.5)";
+        });
+
+        // Гарантируем сброс 3D трансформаций
+        const c = clonedDoc.getElementById("fut-card");
+        if (c) c.style.transform = "none";
+      }
+    }).then(htmlCanvas => {
+      card.style.transform = origTransform;
+      const link = document.createElement("a");
+      link.download = fileName;
+      link.href = htmlCanvas.toDataURL("image/png");
+      link.click();
+      confetti({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
+    }).catch(err => {
+      card.style.transform = origTransform;
+      alert("Не удалось экспортировать картинку: " + err);
+    });
+  }
+}
 
 // =============================================================================
 
@@ -2657,60 +3210,36 @@ function calculateDetailedPlayerStats(p) {
 
 
   const gPerMatch = goals / matches;
-
-  let fin = clamp(Math.round(40 + gPerMatch * 44));
-
-
-
   const aPerMatch = assists / matches;
-
-  let vis = clamp(Math.round(40 + aPerMatch * 50));
-
-
-
   const ptsPerMatch = (goals + assists) / matches;
+  const foulRate = (yc * 8 + rc * 18) / matches;
 
-  let imp = clamp(Math.round(40 + ptsPerMatch * 22) + (mvp >= 3 ? 3 : 0));
+  let fin = clamp(Math.round(50 + Math.pow(gPerMatch, 0.78) * 52));
+  let vis = clamp(Math.round(50 + Math.pow(aPerMatch, 0.78) * 52));
+  const mvpBonus = Math.min(3, Math.round(mvp * 0.6));
+  let imp = clamp(Math.round(50 + Math.pow(ptsPerMatch, 0.82) * 31) + mvpBonus);
+  let disc = clamp(Math.round(96 - foulRate * 7.5));
+  let exp = clamp(Math.round(46 + Math.pow(matches, 0.47) * 4.4));
+  let thr = clamp(Math.round(48 + gPerMatch * 30 + aPerMatch * 24 + Math.min(gPerMatch, aPerMatch) * 24));
 
-
-
-  const foulRate = (yc * 10 + rc * 18) / matches;
-
-  let disc = clamp(Math.round(99 - foulRate * 8));
-
-
-
-  let exp = clamp(Math.round(40 + Math.pow(matches, 0.52) * 12));
-
-
-
-  let thr = clamp(Math.round(40 + gPerMatch * 28 + aPerMatch * 18 + Math.min(gPerMatch, aPerMatch) * 20));
-
-
+  fin = clamp(fin);
+  vis = clamp(vis);
+  imp = clamp(imp);
+  disc = clamp(disc);
+  exp = clamp(exp);
+  thr = clamp(thr);
 
   let ovr = 75;
-
   if (pos === "PIV") {
-
-    ovr = Math.round(fin * 0.30 + imp * 0.25 + thr * 0.20 + vis * 0.15 + exp * 0.10);
-
+    ovr = Math.round(fin * 0.35 + imp * 0.25 + thr * 0.20 + vis * 0.10 + exp * 0.10);
   } else if (pos === "ALA") {
-
-    ovr = Math.round(vis * 0.30 + imp * 0.25 + thr * 0.20 + fin * 0.15 + exp * 0.10);
-
+    ovr = Math.round(vis * 0.28 + imp * 0.25 + thr * 0.22 + fin * 0.15 + exp * 0.10);
   } else if (pos === "FIX") {
-
-    ovr = Math.round(disc * 0.30 + exp * 0.20 + imp * 0.20 + thr * 0.15 + vis * 0.15);
-
+    ovr = Math.round(disc * 0.30 + exp * 0.22 + imp * 0.20 + thr * 0.15 + vis * 0.13);
   } else if (pos === "GK") {
-
-    ovr = Math.round(disc * 0.35 + thr * 0.25 + exp * 0.20 + 15);
-
+    ovr = Math.round(disc * 0.35 + exp * 0.25 + thr * 0.15 + 25);
   }
-
   ovr = clamp(ovr);
-
-
 
   return { fin, vis, imp, disc, exp, thr, ovr, matches, goals, assists, yc, rc, mvp };
 
@@ -2728,17 +3257,17 @@ function getCardPlayerObject() {
 
   const avatar = document.getElementById("card-avatar")?.src || DEFAULT_AVATAR;
 
-  const matches = parseInt(document.getElementById("input-matches")?.value) || 14;
+  const matches = document.getElementById("input-matches").valueAsNumber || 0;
 
-  const goals = parseInt(document.getElementById("input-goals")?.value) || 22;
+  const goals = document.getElementById("input-goals").valueAsNumber || 0;
 
-  const assists = parseInt(document.getElementById("input-assists")?.value) || 9;
+  const assists = document.getElementById("input-assists").valueAsNumber || 0;
 
-  const yc = parseInt(document.getElementById("input-yc")?.value) || 3;
+  const yc = document.getElementById("input-yc").valueAsNumber || 0;
 
-  const rc = parseInt(document.getElementById("input-rc")?.value) || 0;
+  const rc = document.getElementById("input-rc").valueAsNumber || 0;
 
-  const mvp = parseInt(document.getElementById("input-mvp")?.value) || 5;
+  const mvp = document.getElementById("input-mvp").valueAsNumber || 0;
 
 
 
@@ -2768,7 +3297,8 @@ async function initDuelArena() {
 
   if (!duelFighter1) {
 
-    duelFighter1 = getCardPlayerObject();
+    const cardPlayer = getCardPlayerObject();
+    if (cardPlayer.matches > 0) duelFighter1 = cardPlayer;
 
   }
 
@@ -2853,6 +3383,10 @@ async function populateDuelFavoritesDropdowns() {
 function loadCardPlayerToDuel(slot) {
 
   const p = getCardPlayerObject();
+  if (!p.matches) {
+    alert("Для дуэли нужны данные о сыгранных матчах и голевых передачах.");
+    return;
+  }
 
   if (slot === 1) duelFighter1 = p;
 
@@ -2875,6 +3409,10 @@ function loadFavToDuel(slot, favId) {
   const fav = window.cachedDuelFavorites.find(f => String(f.id) === String(favId));
 
   if (!fav) return;
+  if (!fav.matches) {
+    alert("Для дуэли нужны данные о сыгранных матчах и голевых передачах.");
+    return;
+  }
 
 
 
@@ -2888,7 +3426,7 @@ function loadFavToDuel(slot, favId) {
 
     avatar: fav.avatar || DEFAULT_AVATAR,
 
-    matches: fav.matches || 1,
+    matches: fav.matches,
 
     goals: fav.goals || 0,
 
@@ -2992,7 +3530,8 @@ function resetDuelArena() {
 
   if (currentBattleMode === "solo") {
 
-    duelFighter1 = getCardPlayerObject();
+    const cardPlayer = getCardPlayerObject();
+    duelFighter1 = cardPlayer.matches > 0 ? cardPlayer : null;
 
     const p = presets.ala;
 
@@ -3114,7 +3653,7 @@ function handleDuelSearch(slot, query) {
 
           if (s.indexOf("Старт") !== -1) col = "text-sky-400";
 
-          if (s.indexOf("ФФГЭ") !== -1 || s.indexOf("Наградион") !== -1) col = "text-emerald-400";
+          if (s.indexOf("ФФГЕ") !== -1 || s.indexOf("Наградион") !== -1) col = "text-emerald-400";
 
           return `<span class="${col}">● ${s}</span>`;
 
@@ -3144,7 +3683,7 @@ function handleDuelSearch(slot, query) {
 
             <div class="text-[11px] font-black text-amber-400">${p.total_goals || 0} г</div>
 
-            <div class="text-[10px] text-slate-400">${p.total_matches || 0} м</div>
+            <div class="text-[10px] text-slate-400">${displayMatches(p, "total_matches")} м</div>
 
           </div>
 
@@ -3192,7 +3731,11 @@ function selectDuelSearchResult(slot, index) {
 
   let pos = "ALA";
 
-  const gPerM = (p.total_goals || 0) / Math.max(1, p.total_matches || 1);
+  if (p.assists_known === false || p.matches_known === false || !p.total_matches) {
+    alert("Для дуэли нужны данные о сыгранных матчах и голевых передачах.");
+    return;
+  }
+  const gPerM = (p.total_goals || 0) / p.total_matches;
 
   if (gPerM >= 0.9) pos = "PIV";
 
@@ -4413,7 +4956,7 @@ const PRESET_TEAMS = {
   },
   "sinara": {
     "name": "Синара-ВИЗ Дубли",
-    "league": "ФФГЭ (Наградион)",
+    "league": "ФФГЕ (Наградион)",
     "badge": "⭐",
     "players": [
       {
@@ -4460,7 +5003,7 @@ const PRESET_TEAMS = {
   },
   "dinamo": {
     "name": "Динамо Футзал",
-    "league": "ФФГЭ (Наградион)",
+    "league": "ФФГЕ (Наградион)",
     "badge": "👮",
     "players": [
       {
@@ -4507,7 +5050,7 @@ const PRESET_TEAMS = {
   },
   "kedr": {
     "name": "Кедр Новоуральск",
-    "league": "ФФГЭ (Наградион)",
+    "league": "ФФГЕ (Наградион)",
     "badge": "🌲",
     "players": [
       {
@@ -4554,7 +5097,7 @@ const PRESET_TEAMS = {
   },
   "fakel": {
     "name": "Факел Екатеринбург",
-    "league": "ФФГЭ (Наградион)",
+    "league": "ФФГЕ (Наградион)",
     "badge": "🔥",
     "players": [
       {
@@ -4628,6 +5171,10 @@ function loadMyLineupToTeamBattle(slot) {
 
   for (let i = 0; i < 5; i++) {
     const p = currentLineup[i] || getCardPlayerObject();
+    if (!p.matches) {
+      alert("Для симуляции нужно число сыгранных матчей у всех игроков.");
+      return;
+    }
     const slotDef = formation.slots[i];
     const tacticalPos = slotDef ? slotDef.pos : (i === 0 ? "GK" : i === 1 ? "FIX" : i === 4 ? "PIV" : "ALA");
     squad.push({
@@ -4636,7 +5183,7 @@ function loadMyLineupToTeamBattle(slot) {
       natural_pos: p.position || tacticalPos,
       goals: p.goals || 0,
       assists: p.assists || 0,
-      matches: p.matches || 1,
+      matches: p.matches,
       yellow_cards: p.yellow_cards || 0,
       avatar: p.avatar || DEFAULT_AVATAR
     });
@@ -5724,7 +6271,9 @@ async function doTeamsSearch() {
 
       if (sName.indexOf("Старт") !== -1) color = "bg-sky-500/20 text-sky-300 border-sky-500/30";
 
-      if (sName.indexOf("ФФГЭ") !== -1 || sName.indexOf("Наградион") !== -1) color = "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
+      if (sName.indexOf("ФФГЕ") !== -1 || sName.indexOf("Наградион") !== -1) color = "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
+
+      if (sName.indexOf("Екабайт") !== -1 || sName.indexOf("екабайт") !== -1) color = "bg-purple-500/20 text-purple-300 border-purple-500/30";
 
       return '<span class="px-2 py-0.5 rounded text-[10px] font-bold border ' + color + '">' + sName + '</span>';
 
@@ -5971,21 +6520,9 @@ function formatShortName(fullName) {
 
 
 function calculatePlayerOVR(p) {
-
   if (!p) return 75;
-
-  const m = Math.max(1, p.matches || 1);
-
-  const g = p.goals || 0;
-
-  const a = p.assists || 0;
-
-  const pts = (g + a) / m;
-
-  const base = 75 + Math.min(15, Math.round(pts * 10)) + Math.min(5, (p.mvp_count || 0));
-
-  return Math.max(70, Math.min(95, base));
-
+  const s = calculateDetailedPlayerStats(p);
+  return s.ovr;
 }
 
 

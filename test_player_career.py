@@ -1,0 +1,198 @@
+"""No scraper/network dependency. Exercise the projection against local revisions."""
+import json
+import sqlite3
+import unittest
+
+from fastapi import FastAPI, HTTPException
+
+from player_career import METRICS, build_career, register
+
+
+SOURCES = {
+    "ffge": {"name": "ФФГЕ", "base_url": "https://ffge.nagradion.ru"},
+    "ekabyte": {"name": "Екабайт", "base_url": "https://xn--80aacoxc4d.xn--p1ai"},
+    "liga5x5": {"name": "Лига 5×5", "base_url": "https://liga5x5.ru"},
+    "ligastart": {"name": "Лига Старт", "base_url": "https://ligastart.ru"},
+}
+A = {"source_id": "ffge", "player_id": 44, "name": "Крылов Лев"}
+B = {"source_id": "ekabyte", "account_id": "55", "name": "Крылов Лев Никитич"}
+
+
+def protocol(src, tid, mid, pid, *, season="2025/26", fmt="5х5", team="Орбита", **fields):
+    return {
+        "source_id": src, "tournament_id": tid, "match_id": mid, "season": season,
+        "tournament_name": "Юноши U16 · " + fmt, "format": fmt,
+        "protocol_url": f"{SOURCES[src]['base_url']}/tournament{tid}/match/{mid}",
+        "players": [{"player_id": pid, "name": "Крылов Лев", "team": team,
+                     "played": True, "in_protocol": True, "goals": 1, **fields}],
+    }
+
+
+def summary(**fields):
+    return {**A, "tournament_id": "10", "tournament_name": "Детский турнир 6 на 6",
+            "season": "2024/25", "team": "Спутник", "source_url": "https://ffge.nagradion.ru/tournament10",
+            "detail": "summary", "goals": 3, **fields}
+
+
+def project(matches=(), summaries=(), accounts=(A, B), **filters):
+    return build_career(accounts, matches, summaries, sources=SOURCES, **filters)
+
+
+class CareerTest(unittest.TestCase):
+    def setUp(self):
+        self.games = [
+            protocol("ffge", 9, 20, "44", goals=2, assists=1),
+            protocol("ekabyte", "3", 9, 55, fmt="7x7", team="Заря", played=None,
+                     goals=0, assists_known=False, assists=0),
+            protocol("ekabyte", "7", 10, 55, season="2024/25", fmt="8×8", team="Заря", goals=3),
+        ]
+
+    def test_filters_and_traceable_summaries(self):
+        rows = [summary(matches=4)]
+        result = project(self.games, rows)
+        self.assertEqual(result["totals"]["matches"], 6)
+        self.assertEqual(result["totals"]["protocol_matches"], 3)
+        self.assertEqual(result["totals"]["goals"], 8)
+        self.assertEqual(result["totals"]["assists"], 1)
+        self.assertIn("assists", result["partial"])
+        self.assertIsNone(result["totals"]["yellow_cards"])
+        self.assertIn("matches", result["partial"])
+        self.assertEqual(result["options"]["formats"], ["5×5", "6×6", "7×7", "8×8"])
+        self.assertEqual(result["options"]["seasons"], ["2025/26", "2024/25"])
+        self.assertEqual(project(self.games, rows, season="2024/25")["totals"]["goals"], 6)
+        self.assertEqual(project(self.games, rows, source_id="ffge")["totals"]["goals"], 5)
+        youth = project(self.games, rows, game_format="6x6")
+        self.assertEqual(youth["totals"]["goals"], 3)
+        self.assertEqual(youth["groups"][0]["team"], "Спутник")
+        self.assertEqual(youth["items"][0]["detail"], "summary")
+        self.assertIsNone(youth["totals"]["protocol_matches"])
+        for key in METRICS:
+            included = [item for item in result["items"]
+                        if key not in item["excluded"] and item["values"][key] is not None]
+            total = sum(item["values"][key] for item in included) if included else None
+            self.assertEqual(total, result["totals"][key])
+            for item in included:
+                self.assertTrue(any(r["source_url"] and key in r["fields"] for r in item["references"]))
+
+    def test_same_names_do_not_infer_identity_or_participation(self):
+        games = self.games + [protocol("ffge", 9, 22, 45, goals=40),
+                              protocol("ekabyte", 9, 20, 44, goals=20)]
+        self.assertEqual(project(games)["totals"]["goals"], 5)
+        self.assertEqual(project(games, accounts=(A, A))["totals"]["goals"], 2)
+        one = project(games, accounts=(A, {**B, "confirmed": False}))
+        self.assertEqual(one["account_count"], 1)
+        self.assertEqual(one["totals"]["goals"], 2)
+        unknown = project(games, game_format="7 на 7")["totals"]
+        self.assertIsNone(unknown["matches"])
+        self.assertIsNone(unknown["assists"])
+        self.assertEqual((unknown["protocol_matches"], unknown["goals"]), (1, 0))
+        self.assertEqual(project([protocol("ffge", 9, 50, 44, played=False)])["totals"]["matches"], 0)
+
+    def test_source_and_tournament_namespaces_and_confirmed_links(self):
+        home = {**self.games[0], "updated_at": 30, "canonical_match_id": "ok-12"}
+        away = {**protocol("ekabyte", 9, 20, 55, goals=9, yellow_cards=1), "updated_at": 25}
+        self.assertEqual(project([home, away])["totals"]["goals"], 11)
+        self.assertEqual(project([home, {**home, "tournament_id": "4", "canonical_match_id": None}])
+                         ["totals"]["goals"], 4)
+        away["canonical_match_id"] = "ok-12"
+        result = project([away, home])
+        self.assertEqual(result["totals"]["goals"], 2)
+        self.assertEqual(result["totals"]["yellow_cards"], 1)
+        self.assertEqual(result["totals"]["protocol_matches"], 1)
+        self.assertEqual(result["duplicates"], 1)
+        self.assertEqual(len(result["items"][0]["references"]), 2)
+        self.assertEqual(project([away, home], source_id="ekabyte")["totals"]["goals"], 9)
+
+    def test_rollup_does_not_repeat_or_override_match_goals(self):
+        game = protocol("ffge", 10, 3, 44, goals=0, played=None, team="Спутник",
+                        season="2024/25", fmt="6×6", assists=None)
+        rows = [summary(matches=4, assists=0, assists_known=False),
+                summary(matches=4, assists=0, assists_known=False),
+                summary(detail="account", goals=700, matches=40)]
+        result = project([game, game], rows)
+        self.assertEqual(result["totals"]["goals"], 0)
+        self.assertEqual(result["totals"]["matches"], 4)
+        self.assertEqual(result["totals"]["protocol_matches"], 1)
+        self.assertIsNone(result["totals"]["assists"])
+        self.assertEqual(result["duplicates"], 1)
+
+    def test_confirmed_link_prevents_counting_mirrored_rollups_twice(self):
+        first = {**protocol("ffge", 10, 1, 44, team="Спутник", played=None),
+                 "canonical_match_id": "cup17"}
+        second = {**protocol("ekabyte", 20, 1, 55, team="Спутник", played=None),
+                  "canonical_match_id": "cup17"}
+        summaries = [summary(matches=1), {**summary(matches=1), "source_id": "ekabyte",
+                                          "tournament_id": "20", "player_id": 55}]
+        result = project([first, second], summaries)
+        self.assertEqual(result["totals"]["matches"], 1)
+        self.assertEqual(result["totals"]["goals"], 1)
+        self.assertEqual(result["totals"]["protocol_matches"], 1)
+        self.assertEqual(len(result["items"]), 3)  # Two attributed rollups retained.
+        self.assertEqual(project([first, second], summaries, source_id="ekabyte")["totals"]["matches"], 1)
+        json.dumps(result)
+
+    def test_rechecked_mirror_wins_over_older_snapshot(self):
+        old = {**self.games[0], "canonical_match_id": "cup17", "last_success": 101, "stale": True}
+        corrected = {**protocol("ekabyte", 13, 9, 55, goals=0), "canonical_match_id": "cup17",
+                     "last_success": 102}
+        result = project([old, corrected])
+        self.assertEqual(result["totals"]["goals"], 0)
+        self.assertEqual(result["items"][0]["source_id"], "ekabyte")
+        self.assertTrue(project([old])["items"][0]["stale"])
+
+    def test_local_revision_and_confirmed_alias_are_one_match(self):
+        old = {**self.games[0], "updated_at": "2026-02-01T08:14:53Z"}
+        new = {**protocol("ffge", 9, 20, 44, goals=0), "updated_at": "2026-02-02T10:00:00Z",
+               "canonical_match_id": "confirmed"}
+        alias = {**protocol("ekabyte", 21, 12, 55, goals=2), "canonical_match_id": "confirmed"}
+        result = project([old, new, alias])
+        self.assertEqual((result["totals"]["matches"], result["totals"]["goals"]), (1, 0))
+        self.assertEqual(result["duplicates"], 2)
+        self.assertEqual(len(result["items"][0]["references"]), 3)
+
+    def test_url_only_profiles_are_scoped_and_links_sanitized(self):
+        valid = {"source_id": "ffge", "player_url": "https://ffge.nagradion.ru/tournament9/player/44?tab=1"}
+        self.assertEqual(project(self.games, accounts=(valid,))["totals"]["goals"], 2)
+        for bad in ("https://ffge.nagradion.ru.evil.test/player/44", "javascript:alert(1)",
+                    "https://ffge.nagradion.ru/tournament9/match/44"):
+            self.assertFalse(project(self.games, accounts=({**valid, "player_url": bad},))["items"])
+        sanitized = project([{**self.games[0], "protocol_url": "javascript:alert(1)"}])
+        self.assertEqual(sanitized["items"][0]["source_url"], "https://ffge.nagradion.ru/player/44")
+
+    def test_no_fabricated_season_or_format(self):
+        result = project(summaries=[summary(tournament_name="Кубок", season=None, format=None)],
+                         game_format="__unknown__", season="__unknown__")
+        self.assertEqual(result["groups"][0]["season"], None)
+        self.assertEqual(result["totals"]["goals"], 3)
+        self.assertTrue(all(v is None for v in project(self.games, season="1978")["totals"].values()))
+
+    def test_api_reads_current_revision_for_both_players(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE protocol (id TEXT PRIMARY KEY, payload TEXT)")
+        row = self.games[0]
+        row["players"].append({**row["players"][0], "player_id": "77", "goals": 0})
+
+        def store():
+            db.execute("INSERT OR REPLACE INTO protocol VALUES (?, ?)", ("9/20", json.dumps(row)))
+
+        app = FastAPI()
+        register(app, read_matches=lambda: [json.loads(r[0]) for r in db.execute("SELECT payload FROM protocol")],
+                 read_summaries=lambda accounts: [], sources=SOURCES)
+        endpoint = next(r.endpoint for r in app.routes if r.path == "/api/career")
+
+        def goals(pid):
+            return endpoint({"accounts": [{**A, "player_id": pid}]})["totals"]["goals"]
+
+        store()
+        self.assertEqual((goals(44), goals(77)), (2, 0))
+        row["players"][0]["goals"], row["players"][1]["goals"] = 1, 1
+        store()
+        store()
+        self.assertEqual((goals(44), goals(77)), (1, 1))
+        with self.assertRaises(HTTPException):
+            endpoint({"accounts": [{"name": "Крылов Лев", "source_id": "ffge"}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

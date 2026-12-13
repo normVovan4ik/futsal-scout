@@ -4,11 +4,14 @@ SQLite Database для Futsal Scout
 """
 
 import sqlite3
+from contextlib import closing
 import json
 import os
 from typing import List, Dict, Optional
+from time import time
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "futsal_scout.db")
+# Keep the existing database by default; test runs can explicitly choose a copy.
+DB_PATH = os.environ.get("FUTSAL_SCOUT_DB_PATH") or os.path.join(os.path.dirname(__file__), "futsal_scout.db")
 
 
 def get_db():
@@ -46,7 +49,55 @@ def init_db():
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS source_snapshots (
+                namespace TEXT NOT NULL,
+                snapshot_key TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                fetched_at REAL NOT NULL,
+                PRIMARY KEY (namespace, snapshot_key)
+            )
+        """)
     conn.close()
+
+
+def get_source_snapshots(namespace: str) -> dict:
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            "SELECT snapshot_key, payload, fetched_at FROM source_snapshots WHERE namespace = ?",
+            (namespace,),
+        ).fetchall()
+        return {row["snapshot_key"]: (json.loads(row["payload"]), row["fetched_at"]) for row in rows}
+    finally:
+        conn.close()
+
+
+def get_source_snapshot(namespace: str, key: str):
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT payload, fetched_at FROM source_snapshots WHERE namespace = ? AND snapshot_key = ?",
+            (namespace, key),
+        ).fetchone()
+        return (json.loads(row["payload"]), row["fetched_at"]) if row else None
+    finally:
+        conn.close()
+
+
+def save_source_snapshot(namespace: str, key: str, value) -> None:
+    conn = get_db()
+    try:
+        with conn:
+            conn.execute(
+                """INSERT INTO source_snapshots (namespace, snapshot_key, payload, fetched_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT (namespace, snapshot_key) DO UPDATE
+                   SET payload = excluded.payload, fetched_at = excluded.fetched_at""",
+                (namespace, key, json.dumps(value, ensure_ascii=False), time()),
+            )
+    finally:
+        conn.close()
 
 
 def save_avatar(player_name: str, avatar_data: str) -> bool:
@@ -75,25 +126,30 @@ def save_avatar(player_name: str, avatar_data: str) -> bool:
     return True
 
 
-def get_avatar(player_name: str) -> Optional[str]:
+def get_avatar(player_name: str, conn: Optional[sqlite3.Connection] = None) -> Optional[str]:
     """Возвращает сохраненный аватар игрока по имени."""
     name_clean = player_name.strip()
     if not name_clean:
         return None
 
     canon_key = " ".join(name_clean.lower().split()[:2])
-    conn = get_db()
-    cur = conn.execute("SELECT avatar FROM player_avatars WHERE player_name = ?", (canon_key,))
-    row = cur.fetchone()
-    if row and row["avatar"]:
-        conn.close()
-        return row["avatar"]
+    local_conn = conn or get_db()
+    try:
+        cur = local_conn.execute("SELECT avatar FROM player_avatars WHERE player_name = ?", (canon_key,))
+        row = cur.fetchone()
+        if row and row["avatar"]:
+            return row["avatar"]
 
-    # Fallback на favorites
-    cur2 = conn.execute("SELECT avatar FROM favorites WHERE LOWER(TRIM(name)) LIKE ? AND avatar != '' LIMIT 1", (f"%{canon_key}%",))
-    row2 = cur2.fetchone()
-    conn.close()
-    return row2["avatar"] if row2 else None
+        # Fallback на favorites
+        cur2 = local_conn.execute(
+            "SELECT avatar FROM favorites WHERE LOWER(TRIM(name)) LIKE ? AND avatar != '' LIMIT 1",
+            (f"%{canon_key}%",)
+        )
+        row2 = cur2.fetchone()
+        return row2["avatar"] if row2 else None
+    finally:
+        if conn is None:
+            local_conn.close()
 
 
 def save_favorite(player_data: dict) -> int:
@@ -107,7 +163,7 @@ def save_favorite(player_data: dict) -> int:
     if incoming_avatar and not incoming_avatar.startswith("data:image/svg"):
         save_avatar(name, incoming_avatar)
 
-    with conn:
+    with closing(conn), conn:
         cur = conn.execute("SELECT id, avatar FROM favorites WHERE name = ?", (name,))
         row = cur.fetchone()
 
@@ -117,7 +173,7 @@ def save_favorite(player_data: dict) -> int:
             if row and row["avatar"]:
                 final_avatar = row["avatar"]
             else:
-                saved = get_avatar(name)
+                saved = get_avatar(name, conn=conn)
                 if saved:
                     final_avatar = saved
 
@@ -185,6 +241,13 @@ def save_favorite(player_data: dict) -> int:
 
 def get_all_favorites() -> List[dict]:
     conn = get_db()
+    # Загружаем все сохраненные аватары одним запросом для мгновенного доступа
+    try:
+        av_cur = conn.execute("SELECT player_name, avatar FROM player_avatars")
+        avatar_map = {r["player_name"]: r["avatar"] for r in av_cur.fetchall() if r["avatar"]}
+    except Exception:
+        avatar_map = {}
+
     cur = conn.execute("SELECT * FROM favorites ORDER BY id DESC")
     rows = cur.fetchall()
     result = []
@@ -195,7 +258,8 @@ def get_all_favorites() -> List[dict]:
         except Exception:
             d["sources_data"] = {}
         if not d.get("avatar") or d["avatar"].startswith("data:image/svg"):
-            saved_av = get_avatar(d.get("name", ""))
+            canon_key = " ".join((d.get("name") or "").strip().lower().split()[:2])
+            saved_av = avatar_map.get(canon_key)
             if saved_av:
                 d["avatar"] = saved_av
         result.append(d)

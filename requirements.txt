@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+beautifulsoup4
+lxml
+requests
+python-dotenv
+aiogram>=3.10.0
+pillow>=10.0.0

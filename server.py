@@ -2,7 +2,7 @@
 
 Futsal Scout API Server v4.0
 
-Поиск игроков и команд по всем 3 сайтам: Лига 5х5, Лига Старт и ФФГЭ Наградион.
+Поиск игроков и команд по всем 3 сайтам: Лига 5х5, Лига Старт и ФФГЕ Наградион.
 
 Поддержка живого поиска по ФИО, слияние дублирующихся аккаунтов,
 
@@ -24,7 +24,10 @@ from pathlib import Path
 
 from urllib.parse import urljoin, urlparse, quote
 
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event, Lock
+import logging
 
 if sys.platform == "win32":
 
@@ -36,9 +39,8 @@ if sys.platform == "win32":
 
         pass
 
-from fastapi import FastAPI, HTTPException, Query, Body, UploadFile, File
+from fastapi import FastAPI, HTTPException, Query, Body, UploadFile, File, Response
 
-from fastapi.staticfiles import StaticFiles
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -51,6 +53,11 @@ import requests as req_lib
 from bs4 import BeautifulSoup
 
 import db
+import import_diagnostics
+import match_staff
+import player_career
+from career_sources import read_career_summaries
+from nagradion_public import PublicPageData, catalog_entries
 
 # =============================================================================
 
@@ -92,13 +99,29 @@ SOURCES = {
 
         "id": "ffge",
 
-        "name": "ФФГЭ (Наградион)",
+        "name": "ФФГЕ (Наградион)",
 
         "badge_color": "emerald",
 
         "base_url": "https://ffge.nagradion.ru",
 
         "players_url": "https://ffge.nagradion.ru/tournament-plan"
+
+    },
+
+    "ekabyte": {
+
+        "id": "ekabyte",
+
+        "name": "Екабайт (екабайт.рф)",
+
+        "badge_color": "purple",
+
+        "base_url": "https://xn--80aacoxc4d.xn--p1ai",
+
+        "display_url": "https://екабайт.рф",
+
+        "players_url": "https://xn--80aacoxc4d.xn--p1ai/tournament-plan"
 
     }
 
@@ -108,6 +131,18 @@ _cache: dict = {}
 
 _cache_ttl = 600  # 10 минут
 
+
+def _set_cache(key: str, data):
+    if len(_cache) > 800:
+        now = time.time()
+        expired = [k for k, (_, ts) in _cache.items() if now - ts > _cache_ttl]
+        for k in expired:
+            _cache.pop(k, None)
+        if len(_cache) > 600:
+            for k in list(_cache.keys())[:200]:
+                _cache.pop(k, None)
+    _cache[key] = (data, time.time())
+
 HTTP_HEADERS = {
 
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124",
@@ -116,99 +151,162 @@ HTTP_HEADERS = {
 
 }
 
-def get_soup(url: str) -> BeautifulSoup | None:
+def normalize_name_for_match(text: str) -> str:
+
+    return " ".join((text or "").strip().lower().replace("ё", "е").split())
+
+def get_soup_with_status(url: str, *, allow_redirects: bool = True) -> tuple[BeautifulSoup | None, dict]:
 
     try:
 
-        r = req_lib.get(url, headers=HTTP_HEADERS, timeout=12)
+        options = {} if allow_redirects else {"allow_redirects": False}
+        r = req_lib.get(url, headers=HTTP_HEADERS, timeout=(3, 6), **options)
+        if not allow_redirects and 300 <= r.status_code < 400:
+            return None, {"ok": False, "status_code": r.status_code, "blocked": False,
+                          "error": f"Перенаправление источника (HTTP {r.status_code})"}
+
+        if r.status_code == 468 or "/.safeline/" in r.text:
+
+            return None, {
+
+                "ok": False,
+
+                "status_code": r.status_code,
+
+                "blocked": True,
+
+                "error": f"SafeLine антибот-проверка (HTTP {r.status_code})",
+
+            }
 
         r.raise_for_status()
 
         r.encoding = "utf-8"
 
-        return BeautifulSoup(r.text, "lxml")
+        try:
+            soup = BeautifulSoup(r.text, "lxml")
+        except Exception:
+            soup = BeautifulSoup(r.text, "html.parser")
+
+        return soup, {
+
+            "ok": True,
+
+            "status_code": r.status_code,
+
+            "blocked": False,
+
+            "error": "",
+
+        }
+
+    except req_lib.HTTPError as e:
+
+        code = e.response.status_code if e.response is not None else None
+
+        return None, {
+
+            "ok": False,
+
+            "status_code": code,
+
+            "blocked": code in (403, 429, 468),
+
+            "error": f"HTTP {code}" if code else str(e),
+
+        }
 
     except Exception as e:
 
-        return None
+        return None, {
 
-def parse_number(text: str) -> int:
+            "ok": False,
 
-    m = re.match(r"(\d+)", text.strip())
+            "status_code": None,
 
+            "blocked": False,
+
+            "error": str(e),
+
+        }
+
+def get_soup(url: str) -> BeautifulSoup | None:
+
+    soup, _ = get_soup_with_status(url)
+
+    return soup
+
+def parse_number(text: str | None) -> int:
+    if not text:
+        return 0
+    m = re.search(r"(\d+)", str(text))
     return int(m.group(1)) if m else 0
 
-def get_ffge_futsal_tournaments(limit=40) -> list[tuple]:
+SMALL_SIDED_LABEL = re.compile(r"футзал|мини[\s\-–‑]+футбол", re.I)
+TEAM_SIZE = re.compile(r"(?<!\d)(\d{1,2})\s*(?:[xх×*]|на)\s*\1(?!\d)", re.I)
+NAGRADION_SEEDS = {
+    "ffge": [("46309", "Чемпионат города по футзалу, 1 дивизион (26/27)"),
+             ("46310", "Чемпионат города по футзалу, 2 дивизион (26/27)"),
+             ("46315", "Чемпионат города по футзалу, 3 дивизион (26/27)"),
+             ("46316", "Чемпионат города по футзалу, 4 дивизион (26/27)")],
+    "ekabyte": [("46339", "Екабайт по футзалу, 5 дивизион (26/27)"),
+                ("46340", "Екабайт по футзалу, 6 дивизион (26/27)"),
+                ("46341", "Екабайт по футзалу, 7 дивизион (26/27)"),
+                ("46342", "Екабайт по футзалу, 8 дивизион (26/27)")],
+}
 
-    """Динамически получает список актуальных футзальных турниров ФФГЭ с календаря."""
 
-    cache_key = "ffge:tournaments_plan"
+def is_small_sided_football(title, sport=""):
+    label = f"{title} {sport}"
+    formats = [int(match[1]) for match in TEAM_SIZE.finditer(label)]
+    if formats:
+        return any(4 <= size <= 8 for size in formats)
+    return bool(SMALL_SIDED_LABEL.search(label))
 
-    if cache_key in _cache:
 
-        data, ts = _cache[cache_key]
+def get_nagradion_catalog(source_id):
+    saved = db.get_source_snapshot(source_id, "catalog-v3")
+    if saved and time.time() - saved[1] < 1800:
+        return saved[0], True
+    previous = saved or db.get_source_snapshot(source_id, "catalog-v2")
+    soup, _ = get_soup_with_status(SOURCES[source_id]["base_url"] + "/tournament-plan")
+    tournaments = {}
+    if soup:
+        public = PublicPageData(soup)
+        for tournament_id, title, sport, _ in catalog_entries(public):
+            if is_small_sided_football(title, sport):
+                tournaments.setdefault(tournament_id, title)
+        for row in soup.select("tr"):
+            cells = [cell.get_text(" ", strip=True) for cell in row.find_all("td", recursive=False)]
+            for link in row.select("a[href]"):
+                match = re.search(r"/tournament(\d+)(?:/|$|\?)", link["href"])
+                if not match:
+                    continue
+                title = link.get_text(" ", strip=True)
+                if not title or title.casefold().startswith(("шахматка", "таблица", "статистика")):
+                    title = cells[1] if cells and cells[0].isdigit() and len(cells) > 1 else (cells[0] if cells else "")
+                sport = next((cell for cell in cells if is_small_sided_football(cell)), "")
+                if title and is_small_sided_football(title, sport):
+                    tournaments.setdefault(match[1], title)
+                    break
+    if tournaments:
+        # Retain previously catalogued seasons when the plan changes.
+        for tournament_id, title in (previous[0] if previous else ()):
+            tournaments.setdefault(tournament_id, title)
+        seeded = {tid: tournaments.pop(tid, title) for tid, title in NAGRADION_SEEDS[source_id]} if public.nodes else {}
+        catalog = list({**seeded, **tournaments}.items())
+        db.save_source_snapshot(source_id, "catalog-v3", catalog)
+        return catalog, True
+    return (previous[0] if previous else NAGRADION_SEEDS[source_id]), False
 
-        if time.time() - ts < 1800:
 
-            return data[:limit]
+def get_ffge_futsal_tournaments(limit=25):
+    return get_nagradion_catalog("ffge")[0][:limit]
 
-    url = "https://ffge.nagradion.ru/tournament-plan"
 
-    soup = get_soup(url)
+def get_ekabyte_futsal_tournaments(limit=25):
+    return get_nagradion_catalog("ekabyte")[0][:limit]
 
-    if not soup:
-
-        # Fallback на известные ключевые турниры
-
-        return [
-
-            ("46382", "Финал Чемпионата Екатеринбурга 5х5 (2026)"),
-
-            ("46309", "Чемпионат города 1 Дивизион (26/27)"),
-
-            ("46310", "Чемпионат города 2 Дивизион (26/27)"),
-
-            ("46315", "Чемпионат города 3 Дивизион (26/27)"),
-
-            ("46316", "Чемпионат города 4 Дивизион (26/27)"),
-
-            ("45832", "Первенство Чкаловского района 5х5 (2026)"),
-
-            ("45862", "Первенство Кировского района 5х5 (2026)"),
-
-            ("45884", "Первенство Железнодорожного района 5х5 (2026)"),
-
-            ("45993", "Первенство Академического района 5х5 (2026)"),
-
-            ("45914", "Турнир по мини-футболу 5х5 лето 2026")
-
-        ]
-
-    futsal_t = []
-
-    for a in soup.find_all("a", href=True):
-
-        m = re.search(r"/tournament(\d+)", a["href"])
-
-        if m:
-
-            tid = m.group(1)
-
-            name = a.text.strip()
-
-            if name and len(name) > 3 and not name.startswith("Шахматка"):
-
-                nl = name.lower()
-
-                if any(w in nl for w in ["футзал", "мини-футбол", "5х5", "5 на 5", "6х6", "7х7", "чемпионат", "первенство", "кубок", "лига"]):
-
-                    if not any(t[0] == tid for t in futsal_t):
-
-                        futsal_t.append((tid, name))
-
-    _cache[cache_key] = (futsal_t, time.time())
-
-    return futsal_t[:limit]
 
 def parse_player_teams_detail(player_url: str) -> list[dict]:
 
@@ -228,21 +326,33 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
 
             return data
 
-    if "nagradion.ru" in player_url:
+    if "nagradion.ru" in player_url or "xn--80aacoxc4d.xn--p1ai" in player_url or "екабайт" in player_url:
 
-        prof = parse_ffge_player_profile(player_url)
+        is_eka = "xn--80aacoxc4d.xn--p1ai" in player_url or "екабайт" in player_url
+
+        prof = parse_ekabyte_player_profile(player_url) if is_eka else parse_ffge_player_profile(player_url)
 
         if prof and prof.get("teams"):
 
-            _cache[cache_key] = (prof["teams"], time.time())
+            _set_cache(cache_key, prof["teams"])
 
             return prof["teams"]
 
-    soup = get_soup(player_url)
+    fetch_url = player_url
+    if any(k in player_url for k in ["liga5x5.ru", "ligastart.ru"]) and "season_id=" not in player_url:
+        fetch_url = f"{player_url}?season_id=all" if "?" not in player_url else f"{player_url}&season_id=all"
+
+    soup = get_soup(fetch_url)
 
     if not soup:
-
         return []
+
+    # Извлекаем официальное фото игрока с JoinSport если есть
+    for img in soup.find_all("img"):
+        src = img.get("src", "")
+        if "st.joinsport.io/player/" in src and "/photo/" in src:
+            _set_cache(f"avatar:{player_url}", src)
+            break
 
     table = soup.select_one("table")
 
@@ -336,7 +446,7 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
 
     res = list(teams_stats.values())
 
-    _cache[cache_key] = (res, time.time())
+    _set_cache(cache_key, res)
 
     return res
 
@@ -346,17 +456,21 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
 
 # =============================================================================
 
-def search_liga_source(source_key: str, query: str) -> list[dict]:
+def search_liga_source(source_key: str, query: str, status_out: dict | None = None) -> list[dict]:
 
     """Парсит поиск игроков по ФИО для LigaStart / Liga5x5."""
 
     if source_key not in SOURCES:
 
+        if status_out is not None:
+
+            status_out.update({"ok": False, "status_code": None, "blocked": False, "error": "Неизвестный источник"})
+
         return []
 
     src = SOURCES[source_key]
 
-    cache_key = f"search:{source_key}:{query.strip().lower()}"
+    cache_key = f"search:{source_key}:{normalize_name_for_match(query)}"
 
     if cache_key in _cache:
 
@@ -364,57 +478,70 @@ def search_liga_source(source_key: str, query: str) -> list[dict]:
 
         if time.time() - ts < _cache_ttl:
 
+            if status_out is not None:
+
+                status_out.update({"ok": True, "status_code": 200, "blocked": False, "error": ""})
+
             return data
+
+    saved = db.get_source_snapshot(source_key, cache_key)
+    if saved and time.time() - saved[1] < _cache_ttl:
+        if status_out is not None:
+            status_out.update(ok=True, status_code=200, fetched_at=saved[1])
+        return saved[0]
+
+    def unavailable(message):
+        if status_out is not None:
+            status_out.update(ok=False, error=message)
+            if saved:
+                status_out.update(stale=True, fetched_at=saved[1])
+        return saved[0] if saved else []
+
+    failure_key = "failure:" + cache_key
+    last_failure = _cache.get(failure_key)
+    if last_failure and time.time() - last_failure[1] < 30:
+        if status_out is not None:
+            status_out.update(last_failure[0])
+        return unavailable(last_failure[0].get("error"))
 
     url = f"{src['base_url']}/participants/players?season_id=all&name={quote(query.strip())}"
 
-    soup = get_soup(url)
+    soup, fetch_st = get_soup_with_status(url)
+
+    if status_out is not None:
+
+        status_out.update(fetch_st)
 
     if not soup:
-
-        return []
+        _set_cache(failure_key, fetch_st)
+        return unavailable(fetch_st.get("error") or "Источник недоступен")
 
     players = []
-
-    table = soup.select_one("table")
-
-    if not table:
-
-        return []
-
-    headers = [th.text.strip() for th in table.select("th")]
-
+    table = next((table for table in soup.find_all("table")
+                  if any("игрок" in th.get_text(strip=True).lower() for th in table.select("th"))), None)
+    if table is None:
+        page_text = normalize_name_for_match(soup.get_text(" ", strip=True))
+        if any(message in page_text for message in ("ничего не найдено", "игроки не найдены", "нет игроков")):
+            db.save_source_snapshot(source_key, cache_key, [])
+            return []
+        return unavailable("Таблица игроков отсутствует или изменила формат")
+    headers = [re.split(r"\s*\(", th.get_text(" ", strip=True).casefold())[0] for th in table.select("th")]
     col = {}
-
-    seen_g = False
-
     for i, h in enumerate(headers):
-
         if h == "#": col["rank"] = i
+        elif h == "игрок": col["name"] = i
+        elif h in {"и", "игр", "игры", "матчи"}: col["matches"] = i
+        elif h in {"г", "голы"}: col["goals"] = i
+        elif h in {"п", "пас", "пасы", "передачи"}: col["assists"] = i
+        elif h == "г+п": col["total_pts"] = i
+        elif h == "жк": col["yellow_cards"] = i
+        elif h == "кк": col["red_cards"] = i
+        elif h in {"лм", "mvp"}: col["mvp"] = i
+    if "name" not in col or not {"matches", "goals"} & col.keys():
+        return unavailable("Не удалось распознать колонки статистики")
+    for row in table.find_all("tr"):
 
-        elif "Игрок" in h: col["name"] = i
-
-        elif h == "И": col["matches"] = i
-
-        elif h.startswith("Г") and not seen_g:
-
-            col["goals"] = i
-
-            seen_g = True
-
-        elif h == "П": col["assists"] = i
-
-        elif h == "Г+П": col["total_pts"] = i
-
-        elif "ЖК" in h: col["yellow_cards"] = i
-
-        elif "КК" in h: col["red_cards"] = i
-
-        elif "Лм" in h or "MVP" in h: col["mvp"] = i
-
-    for row in table.select("tbody tr"):
-
-        cells = row.select("td")
+        cells = row.find_all("td")
 
         if len(cells) < 3:
 
@@ -479,44 +606,51 @@ def search_liga_source(source_key: str, query: str) -> list[dict]:
             "player_url": player_url,
 
             "matches": cell_val("matches"),
+            "matches_known": ("matches" in col and col["matches"] < len(cells)
+                              and read_match_count(cells[col["matches"]].get_text(strip=True)) is not None),
 
             "goals": goals,
 
             "assists": cell_val("assists"),
+            "assists_known": ("assists" in col and col["assists"] < len(cells)
+                              and read_match_count(cells[col["assists"]].get_text(strip=True)) is not None),
 
-            "total_pts": cell_val("total_pts"),
+            "total_pts": cell_val("total_pts", goals + cell_val("assists")),
 
             "yellow_cards": cell_val("yellow_cards"),
 
             "red_cards": cell_val("red_cards"),
 
             "mvp_count": cell_val("mvp"),
+            "career_stats": {
+                field: read_match_count(cells[col[key]].get_text(strip=True))
+                if key in col and col[key] < len(cells) else None
+                for field, key in (("matches", "matches"), ("goals", "goals"),
+                                   ("assists", "assists"), ("yellow_cards", "yellow_cards"),
+                                   ("red_cards", "red_cards"), ("mvp_count", "mvp"))
+            },
 
             "teams": []
 
         })
 
-    _cache[cache_key] = (players, time.time())
+    _set_cache(cache_key, players)
+    db.save_source_snapshot(source_key, cache_key, players)
 
     return players
 
-def parse_ffge_player_profile(player_id_or_url) -> dict | None:
+def parse_nagradion_player_profile(player_id_or_url, base_domain: str = "ffge.nagradion.ru", *, include_tournaments=()) -> dict | None:
 
-    """Парсит официальный профиль игрока на ffge.nagradion.ru/player/{id}."""
+    """Парсит официальный профиль игрока на платформе Наградион (ffge / ekabyte)."""
 
-    if isinstance(player_id_or_url, int) or str(player_id_or_url).isdigit():
-
-        url = f"https://ffge.nagradion.ru/player/{player_id_or_url}"
-
+    value = str(player_id_or_url)
+    if value.isdigit():
+        url = f"https://{base_domain}/player/{value}"
     else:
-
-        url = str(player_id_or_url)
-
-        m = re.search(r"/player/(\d+)", url)
-
-        if m:
-
-            url = f"https://ffge.nagradion.ru/player/{m.group(1)}"
+        path = urlparse(value).path
+        if not re.fullmatch(r"/(?:tournament\d+/)?player/\d+/?", path):
+            return None
+        url = f"https://{base_domain}{path}"
 
     soup = get_soup(url)
 
@@ -524,20 +658,17 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
         return None
 
-    html = str(soup)
-
-    m = re.search(r"renderComponent\([^,]+,\s*'PlayerStats',\s*({.*?})\);", html, re.DOTALL)
-
-    if not m:
-
-        return None
-
-    try:
-
-        data = json.loads(m.group(1))
-
-    except Exception:
-
+    data = None
+    for script in soup.find_all("script"):
+        content = script.string or ""
+        marker = re.search(r"""renderComponent\([^,]+,\s*['"]PlayerStats['"]\s*,\s*""", content)
+        if marker:
+            try:
+                data, _ = json.JSONDecoder().raw_decode(content[marker.end():])
+                break
+            except ValueError:
+                continue
+    if not isinstance(data, dict):
         return None
 
     total_matches = 0
@@ -551,7 +682,10 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
     total_rc = 0
 
     teams_map = {}
+    profile_rows = 0
 
+    match_counts = []
+    career_rows = []
     for sport in data.get("sports", []):
 
         col_map = {}
@@ -562,9 +696,7 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
             key = c.get("key")
 
-            if label in ["игр", "и"]: col_map["played"] = key
-
-            elif label == "м": col_map["protocol"] = key
+            if label in {"и", "игр", "игры", "матчи", "сыграно", "сыграно матчей"}: col_map["played"] = key
 
             elif label in ["г", "голы"]: col_map["goals"] = key
 
@@ -586,33 +718,39 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
             tourn_name = tourn_obj.get("name", "").strip()
 
-            matches = 0
+            tournament_id = str(tourn_obj.get("id") or "")
+            if not tournament_id:
+                link = str(tourn_obj.get("url") or tourn_obj.get("link") or "")
+                match = re.search(r"/tournament(\d+)", link)
+                tournament_id = match[1] if match else ""
+            sport_name = sport.get("name") or sport.get("title") or ""
+            if not is_small_sided_football(tourn_name, sport_name) and tournament_id not in include_tournaments:
+                continue
+            matches = read_match_count(st.get(col_map["played"])) if "played" in col_map else None
 
-            if "played" in col_map and col_map["played"] in st:
+            goals = parse_number(st[col_map["goals"]]) if "goals" in col_map and col_map["goals"] in st else 0
+            assists = parse_number(st[col_map["assists"]]) if "assists" in col_map and col_map["assists"] in st else 0
+            yc = parse_number(st[col_map["yc"]]) if "yc" in col_map and col_map["yc"] in st else 0
+            rc = parse_number(st[col_map["rc"]]) if "rc" in col_map and col_map["rc"] in st else 0
 
-                matches = int(st[col_map["played"]])
-
-            elif "protocol" in col_map and col_map["protocol"] in st:
-
-                matches = int(st[col_map["protocol"]])
-
-            elif "matches" in st:
-
-                matches = int(st["matches"])
-
-            goals = int(st[col_map["goals"]]) if "goals" in col_map and col_map["goals"] in st else 0
-
-            assists = int(st[col_map["assists"]]) if "assists" in col_map and col_map["assists"] in st else 0
-
-            yc = int(st[col_map["yc"]]) if "yc" in col_map and col_map["yc"] in st else 0
-
-            rc = int(st[col_map["rc"]]) if "rc" in col_map and col_map["rc"] in st else 0
-
-            if matches == 0 and (goals > 0 or assists > 0):
-
-                matches = max(1, goals)
-
-            total_matches += matches
+            profile_rows += 1
+            known = matches is not None and (matches > 0 or not (goals or assists))
+            if known:
+                match_counts.append((tournament_id, tourn_name, team_name, matches))
+            season_value = row.get("season") or tourn_obj.get("season") or sport.get("season")
+            if isinstance(season_value, dict):
+                season_value = season_value.get("name") or season_value.get("title")
+            career_rows.append({
+                "tournament_id": tournament_id or None, "tournament_name": tourn_name or None,
+                "team": team_name or None, "sport": sport_name,
+                "season": season_value if isinstance(season_value, str) else None,
+                "source_url": (f"https://{base_domain}/tournament{tournament_id}/player/{urlparse(url).path.rstrip('/').split('/')[-1]}"
+                               if tournament_id.isdigit() else url),
+                "matches": matches if known else None,
+                **{field: read_match_count(st.get(col_map.get(column))) for field, column in
+                   (("goals", "goals"), ("assists", "assists"), ("yellow_cards", "yc"), ("red_cards", "rc"))},
+            })
+            total_matches += matches if known else 0
 
             total_goals += goals
 
@@ -632,6 +770,8 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
                         "matches": 0,
 
+                        "matches_known": True,
+
                         "goals": 0,
 
                         "assists": 0,
@@ -646,7 +786,8 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
                 t = teams_map[team_name]
 
-                t["matches"] += matches
+                t["matches"] += matches if known else 0
+                t["matches_known"] &= known
 
                 t["goals"] += goals
 
@@ -658,15 +799,38 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
     pname = ""
 
-    if soup.title:
+    h1 = soup.find("h1")
+
+    if h1:
+
+        pname = h1.get_text(strip=True)
+
+    elif soup.title:
 
         pname = soup.title.text.replace("- игрок", "").strip()
+
+    avatar = None
+    for img in soup.find_all("img"):
+        src = img.get("src", "")
+        if "/person" in src or "/normal/m/" in src:
+            if src.startswith("//"):
+                avatar = f"https:{src}"
+            elif src.startswith("/"):
+                avatar = f"https://{base_domain}{src}"
+            else:
+                avatar = src
+            break
 
     return {
 
         "name": pname,
 
+        "avatar": avatar,
+
         "matches": total_matches,
+        "matches_known": profile_rows > 0 and len(match_counts) == profile_rows,
+        "match_counts": match_counts,
+        "career_rows": career_rows,
 
         "goals": total_goals,
 
@@ -680,533 +844,671 @@ def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
     }
 
-def search_ffge_source(query: str) -> list[dict]:
+def parse_ffge_player_profile(player_id_or_url) -> dict | None:
 
-    """Ищет игрока по расширенному пулу турниров на ffge.nagradion.ru с динамическими колонками и профилями."""
+    """Парсит официальный профиль игрока на ffge.nagradion.ru/player/{id}."""
 
-    q_low = query.strip().lower()
+    return parse_nagradion_player_profile(player_id_or_url, base_domain="ffge.nagradion.ru")
 
-    if not q_low:
+def parse_ekabyte_player_profile(player_id_or_url) -> dict | None:
 
-        return []
+    """Парсит официальный профиль игрока на екабайт.рф/player/{id}."""
 
-    cache_key = f"search:ffge:{q_low}"
+    return parse_nagradion_player_profile(player_id_or_url, base_domain="xn--80aacoxc4d.xn--p1ai")
 
-    if cache_key in _cache:
+MATCH_LABELS = {"и", "игр", "игры", "матчи", "сыграно", "сыграно матчей"}
+PLAYER_STAT_FIELDS = ("matches", "goals", "assists", "yellow_cards", "red_cards")
+_index_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="nagradion-index")
+_index_lock = Lock()
+_index_jobs = {}
+_index_health = {}
+_profile_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="nagradion-profile")
 
-        data, ts = _cache[cache_key]
 
-        if time.time() - ts < _cache_ttl:
+def read_match_count(value):
+    text = str(value).strip()
+    return int(text) if re.fullmatch(r"[0-9]+", text) else None
 
-            return data
 
-    tournaments = get_ffge_futsal_tournaments(limit=40)
+def match_count_known(stats):
+    return stats.get("matches_known", stats.get("matches") is not None)
 
-    def check_tournament(t_info):
 
-        tid, tname = t_info
+def parse_nagradion_table(soup, source_id, tournament_id, tournament_name):
+    aliases = {
+        "name": {"игрок", "участник"}, "team": {"команда", "клуб"},
+        "matches": MATCH_LABELS, "goals": {"г", "голы"}, "assists": {"п", "пас", "пасы", "передачи"},
+        "yellow_cards": {"жк", "жёлтые карточки", "желтые карточки"}, "red_cards": {"кк", "красные карточки"},
+    }
+    for table in soup.find_all("table"):
+        for header_row in table.find_all("tr"):
+            headers = [th.get_text(" ", strip=True).casefold() for th in header_row.find_all("th", recursive=False)]
+            columns = {field: index for index, label in enumerate(headers)
+                       for field, labels in aliases.items() if label in labels}
+            if "name" in columns and {"goals", "matches", "assists"} & columns.keys():
+                break
+        else:
+            continue
+        break
+    else:
+        return None
 
-        url = f"https://ffge.nagradion.ru/tournament{tid}/player-stats"
+    base = SOURCES[source_id]["base_url"]
+    players = {}
+    for row in table.find_all("tr"):
+        cells = row.find_all("td", recursive=False)
+        if columns["name"] >= len(cells) or len(cells) < 3:
+            continue
+        name_cell = cells[columns["name"]]
+        name = name_cell.get_text(" ", strip=True)
+        if not name:
+            continue
+        link = name_cell.select_one("a[href*='/player/']")
+        player_id = re.search(r"/player/(\d+)(?:/|$|\?)", link["href"]) if link else None
+        team_index = columns.get("team", len(cells))
+        team = cells[team_index].get_text(" ", strip=True) if team_index < len(cells) else ""
+        stats = {}
+        for field in PLAYER_STAT_FIELDS:
+            index = columns.get(field, len(cells))
+            stats[field] = read_match_count(cells[index].get_text(strip=True)) if index < len(cells) else None
+        known = stats["matches"] is not None and (stats["matches"] > 0 or not (stats["goals"] or stats["assists"]))
+        identity = ("id", player_id[1]) if player_id else ("unlinked", normalize_name_for_match(name))
+        key = (identity, team)
+        players[key] = {
+            "name": name, "player_id": int(player_id[1]) if player_id else None,
+            "player_url": f"{base}/tournament{tournament_id}/player/{player_id[1]}" if player_id else "",
+            "team": team, "division": tournament_name, "tournament_id": tournament_id,
+            "matches_known": known, "assists_known": stats["assists"] is not None,
+            "career_stats": {**stats, "matches": stats["matches"] if known else None},
+            **{field: value or 0 for field, value in stats.items()},
+        }
+    return list(players.values())
 
-        soup = get_soup(url)
 
-        if not soup:
+def refresh_nagradion_index(source_id):
+    catalog, catalog_ok = get_nagradion_catalog(source_id)
+    namespace = source_id + ":tournaments:v1"
+    saved = db.get_source_snapshots(namespace)
+    now = time.time()
+    base = SOURCES[source_id]["base_url"]
+    limited = Event()
+    seed_ids = {tournament_id for tournament_id, _ in NAGRADION_SEEDS[source_id]}
+    active = [tour for tour in catalog if tour[0] in seed_ids]
+    archive = [tour for tour in catalog if tour[0] not in seed_ids]
+    progress = db.get_source_snapshot(source_id, "archive-progress-v3")
+    cursor = progress[0] % len(archive) if archive and progress else 0
+    batch = archive[cursor:cursor + (2 if active else 6)]
+    selected = active + batch
 
-            return []
+    def update(tournament):
+        tournament_id, name = tournament
+        # Historical results rarely change. Active-season pages are refreshed more often.
+        season = re.search(r"(?<!\d)(?:20)?(\d{2})\s*/\s*(?:20)?(\d{2})(?!\d)", name)
+        current_year = time.localtime(now).tm_year % 100
+        historical = season and int(season[2]) < current_year
+        lifetime = 7 * 86400 if historical else 1800
+        previous_rows, updated_at = saved.get(tournament_id, ([], 0))
+        if now - updated_at < lifetime and not any(row.get("protocols_partial") for row in previous_rows):
+            return "fresh"
+        if limited.is_set():
+            return "blocked"
+        soup, status = get_soup_with_status(f"{base}/tournament{tournament_id}/player-stats")
+        if soup:
+            rows = parse_nagradion_table(soup, source_id, tournament_id, name)
+            if rows is not None and (rows or not saved.get(tournament_id, ([],))[0]):
+                db.save_source_snapshot(namespace, tournament_id, rows)
+                return "fresh"
+        if status.get("blocked"):
+            limited.set()
+            return "blocked"
+        if not soup or PublicPageData(soup).nodes:
+            rows, complete = refresh_public_protocols(source_id, tournament_id, name, base, limited)
+            if rows is not None and (rows or not previous_rows):
+                return "fresh" if complete else "partial"
+        return "unavailable"
 
-        table = soup.find("table")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(update, selected))
+    if batch:
+        db.save_source_snapshot(source_id, "archive-progress-v3", (cursor + len(batch)) % len(archive))
+    indexed = db.get_source_snapshots(namespace)
+    complete_tournaments = sum(not any(row.get("protocols_partial") for row in rows)
+                               for tournament_id, _ in catalog
+                               if tournament_id in indexed for rows, _ in [indexed[tournament_id]])
+    health = {
+        "ok": bool(outcomes) and catalog_ok and complete_tournaments == len(catalog)
+              and all(state == "fresh" for state in outcomes),
+        "blocked": "blocked" in outcomes,
+        "loaded_tournaments": complete_tournaments,
+        "total_tournaments": len(catalog),
+        "catalog_ok": catalog_ok,
+    }
+    with _index_lock:
+        _index_health[source_id] = (health, time.time())
 
-        if not table:
 
-            return []
+def refresh_public_protocols(source_id, tournament_id, name, base, limited):
+    checked_at = time.time()
+    page, status = get_soup_with_status(f"{base}/tournament{tournament_id}/calendar")
+    games = import_diagnostics.observe_calendar(source_id, tournament_id, name, page, status, now=checked_at)
+    if status.get("blocked"):
+        limited.set()
+    if games is None:
+        return None, False
+    paths = [f"/tournament{tournament_id}/match/{mid}"
+             for mid in sorted(games, key=lambda mid: (games[mid].get("date") or "", int(mid)), reverse=True)]
+    namespace = f"{source_id}:protocols:{tournament_id}"
+    stored = db.get_source_snapshots(namespace)
+    missing = [path for path in paths if path not in stored]
+    recent = [path for path in paths[:2] if path in stored and time.time() - stored[path][1] > 21600]
+    for path in (missing + recent)[:6]:
+        if limited.is_set():
+            break
+        checked_at = time.time()
+        protocol, match_status = get_soup_with_status(base + path)
+        import_diagnostics.observe_protocol(source_id, tournament_id, name, path, protocol, match_status,
+                                            now=checked_at)
+        if match_status.get("blocked"):
+            limited.set()
+    return import_diagnostics.refresh_nagradion_rollup(source_id, tournament_id, name)
 
-        headers = [th.text.strip().lower() for th in table.select("th")]
 
-        col = {}
+def read_nagradion_index(source_id):
+    with _index_lock:
+        health, checked_at = _index_health.get(source_id, ({}, 0))
+        job = _index_jobs.get(source_id)
+        if job and job.done() and job.exception():
+            logging.getLogger(__name__).error("Failed to refresh %s: %s", source_id, job.exception())
+            health = {"ok": False}
+            checked_at = time.time()
+            _index_health[source_id] = (health, checked_at)
+            _index_jobs.pop(source_id)
+            job = None
+        if ((job is None or job.done())
+                and time.time() - checked_at > (900 if health.get("ok") else 180)):
+            job = _index_jobs[source_id] = _index_pool.submit(refresh_nagradion_index, source_id)
+        refreshing = job is not None and not job.done()
 
-        for idx, h in enumerate(headers):
+    saved = db.get_source_snapshots(source_id + ":tournaments:v1")
+    rows = [row for tournament, _ in saved.values() for row in tournament]
+    health = dict(health, refreshing=refreshing, indexed_tournaments=len(saved))
+    health.setdefault("ok", False)
+    health["stale"] = not health["ok"] and bool(saved) and not refreshing
+    health["error"] = "" if health["ok"] else (
+        "Обновляем статистику турниров" if refreshing else "Часть статистики турниров недоступна"
+    )
+    if saved:
+        health["fetched_at"] = max(timestamp for _, timestamp in saved.values())
+    return rows, health
 
-            if any(w in h for w in ["игрок", "участник"]): col["name"] = idx
 
-            elif any(w in h for w in ["команда", "клуб"]): col["team"] = idx
+def nagradion_profile_for_rows(source_id, rows):
+    player_id = rows[0]["player_id"]
+    if not player_id:
+        return None
+    key = f"profile-v1:{player_id}"
+    tournament_ids = tuple({row["tournament_id"] for row in rows})
+    previous = db.get_source_snapshot(source_id, key)
+    if previous and time.time() - previous[1] < 1800 and set(previous[0]["tournaments"]) >= set(tournament_ids):
+        return previous[0]["profile"]
+    hostname = urlparse(SOURCES[source_id]["base_url"]).hostname
+    profiles = [f"https://{hostname}/player/{player_id}", rows[0]["player_url"]]
+    for url in dict.fromkeys(profiles):
+        profile = parse_nagradion_player_profile(url, hostname, include_tournaments=tournament_ids)
+        if profile and (profile["match_counts"] or profile.get("career_rows")):
+            db.save_source_snapshot(source_id, key, {"profile": profile, "tournaments": tournament_ids})
+            return profile
+    return previous[0]["profile"] if previous else None
 
-            elif any(w in h for w in ["игр", "игры", "матчи", "и"]): col["matches"] = idx
 
-            elif h in ["г", "голы"]: col["goals"] = idx
+def aggregate_nagradion_player(source_id, rows, profile=None):
+    totals = dict.fromkeys(PLAYER_STAT_FIELDS, 0)
+    teams = {}
+    known = True
+    assists_known = True
+    protocol_matches = 0
+    counts = profile["match_counts"] if profile else ()
+    for row in rows:
+        stats = {field: row[field] for field in PLAYER_STAT_FIELDS}
+        row_known = row["matches_known"]
+        if not row_known:
+            candidates = {count for tournament_id, title, team, count in counts
+                          if ((tournament_id and tournament_id == row["tournament_id"])
+                              or (not tournament_id and normalize_name_for_match(title) == normalize_name_for_match(row["division"])))
+                          and normalize_name_for_match(team) == normalize_name_for_match(row["team"])}
+            if len(candidates) == 1:
+                count = next(iter(candidates))
+                if count > 0 or not (stats["goals"] or stats["assists"]):
+                    stats["matches"] = count
+                    row_known = True
+        known &= row_known
+        assists_known &= row.get("assists_known", True)
+        protocol_matches += row.get("protocol_matches", 0)
+        for field, value in stats.items():
+            totals[field] += value
+        if row["team"]:
+            team = teams.setdefault(row["team"], {
+                "team_name": row["team"], "division": row["division"],
+                "matches_known": True, "assists_known": True, **dict.fromkeys(PLAYER_STAT_FIELDS, 0),
+            })
+            team["matches_known"] &= row_known
+            team["assists_known"] &= row.get("assists_known", True)
+            for field, value in stats.items():
+                team[field] += value
+    first = rows[0]
+    return {
+        "source_id": source_id, "source_name": SOURCES[source_id]["name"], "name": first["name"],
+        "player_id": first["player_id"], "player_url": first["player_url"],
+        "team": first["team"], "division": first["division"], "matches_known": known,
+        "assists_known": assists_known, "protocol_matches": protocol_matches,
+        "protocol_url": next((row["protocol_url"] for row in rows if row.get("protocol_url")), None),
+        "total_pts": totals["goals"] + totals["assists"], "mvp_count": 0,
+        "teams": list(teams.values()), "avatar": profile.get("avatar") if profile else None,
+        "career_contains_protocol_rows": any(row.get("protocol_url") for row in rows), **totals,
+    }
 
-            elif any(w in h for w in ["пас", "пасы", "п"]): col["assists"] = idx
 
-            elif "жк" in h: col["yc"] = idx
+def search_nagradion_source(source_id, query, status_out=None):
+    tokens = normalize_name_for_match(query).split()
+    rows, health = read_nagradion_index(source_id)
+    if status_out is not None:
+        status_out.update(health)
+    players = {}
+    for row in rows:
+        words = normalize_name_for_match(row["name"]).split()
+        if not all(any(word.startswith(token) for word in words) for token in tokens):
+            continue
+        identity = ("id", row["player_id"]) if row["player_id"] else (
+            "unlinked", row["tournament_id"], row["name"], row["team"]
+        )
+        players.setdefault(identity, []).append(row)
 
-            elif "кк" in h: col["rc"] = idx
+    # Fetch a small number of profiles for a specific search. Bulk imports use the index.
+    incomplete = [group for group in players.values()
+                  if group[0]["player_id"] and any(not row["matches_known"] for row in group)]
+    jobs = {
+        group[0]["player_id"]: _profile_pool.submit(nagradion_profile_for_rows, source_id, group)
+        for group in incomplete[:3] if len(tokens) >= 2
+    }
+    done, _ = wait(jobs.values(), timeout=2)
+    return [
+        aggregate_nagradion_player(
+            source_id, group,
+            job.result() if (job := jobs.get(group[0]["player_id"])) in done and not job.exception() else None,
+        )
+        for group in players.values()
+    ]
 
-        rows_found = []
 
-        for tr in table.select("tbody tr"):
+def search_ffge_source(query, status_out=None):
+    return search_nagradion_source("ffge", query, status_out)
 
-            tds = [td.text.strip() for td in tr.select("td")]
 
-            if len(tds) < 3:
+def search_ekabyte_source(query, status_out=None):
+    return search_nagradion_source("ekabyte", query, status_out)
 
+
+def name_key(name):
+    return tuple(sorted(normalize_name_for_match(name).split()[:2]))
+
+
+def full_name_key(name):
+    tokens = normalize_name_for_match(name).split()
+    return tuple(sorted(tokens)) if len(tokens) >= 3 else ()
+
+
+def account_identity(account):
+    source = account.get("source_id")
+    player_id = account.get("account_id") or account.get("player_id")
+    url = account.get("player_url")
+    return (source, str(player_id or url)) if source and (player_id or url) else None
+
+
+def aggregate_player_accounts(raw_accounts):
+    accounts = []
+    seen = set()
+    teams = {}
+    sources = {}
+    stats_fields = (*PLAYER_STAT_FIELDS, "mvp_count")
+    totals = dict.fromkeys(stats_fields, 0)
+    for raw in raw_accounts:
+        identity = account_identity(raw)
+        if identity and identity in seen:
+            continue
+        if identity:
+            seen.add(identity)
+        source_id = raw.get("source_id") or ""
+        source = SOURCES.get(source_id, {})
+        account = dict(raw, account_id=raw.get("account_id") or raw.get("player_id"))
+        account["source_name"] = raw.get("source_name") or source.get("name") or source_id
+        account["matches_known"] = match_count_known(raw)
+        account["assists_known"] = raw.get("assists_known", raw.get("assists") is not None)
+        accounts.append(account)
+        summary = sources.setdefault(source_id, {
+            "source_id": source_id, "source_name": account["source_name"],
+            "badge_color": source.get("badge_color", "slate"), "player_url": "",
+            "matches_known": True, "assists_known": True, "protocol_matches": 0,
+            **dict.fromkeys(stats_fields, 0),
+        })
+        if not summary["player_url"]:
+            summary["player_url"] = account.get("player_url")
+        summary["matches_known"] &= account["matches_known"]
+        summary["assists_known"] &= account["assists_known"]
+        summary["protocol_matches"] += read_match_count(account.get("protocol_matches")) or 0
+        for field in stats_fields:
+            value = read_match_count(account.get(field)) or 0
+            account[field] = value
+            summary[field] += value
+            totals[field] += value
+        summary["total_pts"] = summary["goals"] + summary["assists"]
+        for team in account.get("teams") or []:
+            name = team.get("team_name")
+            if not name:
                 continue
+            squad = teams.setdefault(name, {
+                "team_name": name, "division": team.get("division") or account["source_name"],
+                "matches_known": True, "assists_known": True, **dict.fromkeys(PLAYER_STAT_FIELDS, 0),
+            })
+            squad["matches_known"] &= match_count_known(team)
+            squad["assists_known"] &= team.get("assists_known", team.get("assists") is not None)
+            for field in PLAYER_STAT_FIELDS:
+                squad[field] += read_match_count(team.get(field)) or 0
+    full_name = max((a.get("name", "") for a in accounts), key=lambda value: len(value.split()), default="")
+    return {
+        "name": " ".join(full_name.split()[:2]).title(), "full_name": full_name,
+        "accounts": accounts, "all_teams": teams, "sources_data": sources,
+        "sources_found": [summary["source_name"] for summary in sources.values()],
+        "matches_known": all(account["matches_known"] for account in accounts),
+        "assists_known": all(account["assists_known"] for account in accounts),
+        "protocol_matches": sum(summary["protocol_matches"] for summary in sources.values()),
+        "total_mvp": totals.pop("mvp_count"), "total_pts": totals["goals"] + totals["assists"],
+        "sample_url": next((a["player_url"] for a in accounts if a.get("player_url")), None),
+        "avatar": next((a["avatar"] for a in accounts if a.get("avatar")), None),
+        **{"total_" + field: value for field, value in totals.items()},
+    }
 
-            name_idx = col.get("name", 1)
 
-            pname = tds[name_idx] if name_idx < len(tds) else ""
-
-            if q_low in pname.lower():
-
-                a = tr.select_one("a[href*='/player/']")
-
-                p_url = a['href'] if a else ""
-
-                if p_url and not p_url.startswith("http"):
-
-                    p_url = f"https://ffge.nagradion.ru{p_url}"
-
-                m_id = re.search(r"/player/(\d+)", p_url)
-
-                pid = int(m_id.group(1)) if m_id else None
-
-                team_idx = col.get("team", 2)
-
-                team = tds[team_idx] if team_idx < len(tds) else ""
-
-                m_cnt = parse_number(tds[col["matches"]]) if "matches" in col and col["matches"] < len(tds) else 0
-
-                goals = parse_number(tds[col["goals"]]) if "goals" in col and col["goals"] < len(tds) else 0
-
-                assists = parse_number(tds[col["assists"]]) if "assists" in col and col["assists"] < len(tds) else 0
-
-                yc = parse_number(tds[col["yc"]]) if "yc" in col and col["yc"] < len(tds) else 0
-
-                rc = parse_number(tds[col["rc"]]) if "rc" in col and col["rc"] < len(tds) else 0
-
-                if m_cnt == 0 and (goals > 0 or assists > 0):
-
-                    m_cnt = max(1, goals)
-
-                rows_found.append({
-
-                    "pid": pid,
-
-                    "name": pname,
-
-                    "url": p_url,
-
-                    "team": team,
-
-                    "tournament": tname,
-
-                    "matches": m_cnt,
-
-                    "goals": goals,
-
-                    "assists": assists,
-
-                    "yc": yc,
-
-                    "rc": rc
-
-                })
-
-        return rows_found
-
-    with ThreadPoolExecutor(max_workers=10) as ex:
-
-        all_t_rows = list(ex.map(check_tournament, tournaments))
-
-    all_matches = [r for sub in all_t_rows for r in sub]
-
-    grouped_by_pid: dict[int, list] = {}
-
-    for r in all_matches:
-
-        pid = r["pid"]
-
-        if pid:
-
-            if pid not in grouped_by_pid:
-
-                grouped_by_pid[pid] = []
-
-            grouped_by_pid[pid].append(r)
+def group_player_accounts(players):
+    by_name = {}
+    seen = set()
+    for player in sorted(players, key=lambda p: len(p["name"].split()), reverse=True):
+        identity = account_identity(player)
+        if identity in seen:
+            continue
+        if identity:
+            seen.add(identity)
+        by_name.setdefault(name_key(player["name"]), []).append(player)
 
     results = []
+    for name, variants in by_name.items():
+        full_names = {full_name_key(player["name"]) for player in variants} - {()}
+        source_counts = Counter(player["source_id"] for player in variants)
+        unique_name = len(name) == 2 and len(full_names) <= 1 and max(source_counts.values()) == 1
+        if unique_name:
+            results.append(aggregate_player_accounts(variants))
+            continue
 
-    for pid, rows in grouped_by_pid.items():
+        evidence = [
+            (player, full_name_key(player["name"]),
+             {normalize_name_for_match(team["team_name"])
+              for team in player.get("teams", []) if team.get("team_name")})
+            for player in variants
+        ]
+        groups = []
+        for item in evidence:
+            player, full_name, teams = item
+            candidates = []
+            for group in groups:
+                if any(account["source_id"] == player["source_id"] for account, _, _ in group):
+                    continue
+                named = {known_name for _, known_name, _ in group} - {()}
+                if full_name and named and full_name not in named:
+                    continue
+                group_teams = set().union(*(known_teams for _, _, known_teams in group))
+                if (full_name and full_name in named) or teams & group_teams:
+                    ambiguous = any(other is not player and other["source_id"] == player["source_id"]
+                                    and (not other_name or not named or other_name in named)
+                                    and ((other_name and other_name in named) or other_teams & group_teams)
+                                    for other, other_name, other_teams in evidence)
+                    if ambiguous:
+                        continue
+                    candidates.append(group)
+            if len(candidates) == 1:
+                candidates[0].append(item)
+            else:
+                groups.append([item])
 
-        prof = parse_ffge_player_profile(pid)
-
-        pname = rows[0]["name"]
-
-        purl = rows[0]["url"]
-
-        if prof and (prof["matches"] > 0 or prof["goals"] > 0 or prof["teams"]):
-
-            results.append({
-
-                "source_id": "ffge",
-
-                "source_name": "ФФГЭ (Наградион)",
-
-                "name": prof["name"] or pname,
-
-                "player_id": pid,
-
-                "player_url": purl or f"https://ffge.nagradion.ru/player/{pid}",
-
-                "matches": prof["matches"],
-
-                "goals": prof["goals"],
-
-                "assists": prof["assists"],
-
-                "total_pts": prof["goals"] + prof["assists"],
-
-                "yellow_cards": prof["yellow_cards"],
-
-                "red_cards": prof["red_cards"],
-
-                "mvp_count": 0,
-
-                "teams": prof["teams"]
-
-            })
-
-        else:
-
-            t_map = {}
-
-            tot_m, tot_g, tot_a, tot_y, tot_r = 0, 0, 0, 0, 0
-
-            for r in rows:
-
-                tot_m += r["matches"]
-
-                tot_g += r["goals"]
-
-                tot_a += r["assists"]
-
-                tot_y += r["yc"]
-
-                tot_r += r["rc"]
-
-                tm = r["team"]
-
-                if tm:
-
-                    if tm not in t_map:
-
-                        t_map[tm] = {
-
-                            "team_name": tm,
-
-                            "matches": 0, "goals": 0, "assists": 0,
-
-                            "yellow_cards": 0, "red_cards": 0,
-
-                            "division": r["tournament"]
-
-                        }
-
-                    t_map[tm]["matches"] += r["matches"]
-
-                    t_map[tm]["goals"] += r["goals"]
-
-                    t_map[tm]["assists"] += r["assists"]
-
-                    t_map[tm]["yellow_cards"] += r["yc"]
-
-                    t_map[tm]["red_cards"] += r["rc"]
-
-            results.append({
-
-                "source_id": "ffge",
-
-                "source_name": "ФФГЭ (Наградион)",
-
-                "name": pname,
-
-                "player_id": pid,
-
-                "player_url": purl or f"https://ffge.nagradion.ru/player/{pid}",
-
-                "matches": tot_m,
-
-                "goals": tot_g,
-
-                "assists": tot_a,
-
-                "total_pts": tot_g + tot_a,
-
-                "yellow_cards": tot_y,
-
-                "red_cards": tot_r,
-
-                "mvp_count": 0,
-
-                "teams": list(t_map.values())
-
-            })
-
-    _cache[cache_key] = (results, time.time())
-
+        manual_key = list(name) if len(name) == 2 and len(groups) > 1 else None
+        for group in groups:
+            profile = aggregate_player_accounts([player for player, _, _ in group])
+            if manual_key:
+                profile["merge_name_key"] = manual_key
+            results.append(profile)
     return results
 
-def search_all_sources(query: str) -> list[dict]:
 
-    """Ищет игроков по всем 3 сайтам параллельно и группирует по ФИО."""
+_team_detail_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="player-teams")
 
+
+def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, dict]]:
     q = query.strip()
+    status = {source_id: {"source_id": source_id, "source_name": source["name"],
+                         "ok": False, "blocked": False, "count": 0}
+              for source_id, source in SOURCES.items()}
+    if len(q) < 2:
+        return [], status
+    words = q.split()
+    query_suffix = normalize_name_for_match(" ".join(words[2:])).split()
+    lookup = " ".join(words[:2]) if query_suffix else q
 
-    if not q or len(q) < 2:
-
-        return []
-
-    with ThreadPoolExecutor(max_workers=3) as executor:
-
-        f_liga5x5 = executor.submit(search_liga_source, "liga5x5", q)
-
-        f_ligastart = executor.submit(search_liga_source, "ligastart", q)
-
-        f_ffge = executor.submit(search_ffge_source, q)
-
-        liga5x5_players = f_liga5x5.result()
-
-        ligastart_players = f_ligastart.result()
-
-        ffge_players = f_ffge.result()
-
-    all_raw = liga5x5_players + ligastart_players + ffge_players
-
-    def enrich_player(p):
-
-        if p["source_id"] in ["liga5x5", "ligastart"] and p.get("player_url"):
-
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        jobs = {
+            source_id: executor.submit(search, lookup, status[source_id])
+            for source_id, search in (("liga5x5", lambda q, out: search_liga_source("liga5x5", q, out)),
+                                      ("ligastart", lambda q, out: search_liga_source("ligastart", q, out)),
+                                      ("ffge", search_ffge_source), ("ekabyte", search_ekabyte_source))
+        }
+        players = []
+        for source_id, job in jobs.items():
             try:
-
-                teams = parse_player_teams_detail(p["player_url"])
-
-                p["teams"] = teams
-
+                found = job.result()
             except Exception:
-
-                p["teams"] = []
-
-        return p
-
-    with ThreadPoolExecutor(max_workers=8) as executor:
-
-        all_raw = list(executor.map(enrich_player, all_raw))
-
-    grouped: dict[str, dict] = {}
-
-    def get_canonical_key(raw_name: str) -> str:
-
-        tokens = raw_name.strip().split()
-
-        if len(tokens) >= 2:
-
-            return f"{tokens[0].title()} {tokens[1].title()}"
-
-        return raw_name.strip().title()
-
-    for p in all_raw:
-
-        group_key = get_canonical_key(p["name"])
-
-        raw_name = p["name"].strip()
-
-        if group_key not in grouped:
-
-            grouped[group_key] = {
-
-                "name": group_key,
-
-                "full_name": raw_name,
-
-                "accounts": [],
-
-                "all_teams": {},
-
-                "sources_found": [],
-
-                "sources_data": {},
-
-                "total_matches": 0,
-
-                "total_goals": 0,
-
-                "total_assists": 0,
-
-                "total_yellow_cards": 0,
-
-                "total_red_cards": 0,
-
-                "total_mvp": 0,
-
-                "total_pts": 0,
-
-                "sample_url": p.get("player_url")
-
-            }
-
-        g = grouped[group_key]
-
-        if len(raw_name.split()) > len(g["full_name"].split()):
-
-            g["full_name"] = raw_name
-
-        src_name = p["source_name"]
-
-        src_id = p["source_id"]
-
-        if src_name not in g["sources_found"]:
-
-            g["sources_found"].append(src_name)
-
-        g["accounts"].append({
-
-            "account_id": p.get("player_id"),
-
-            "player_url": p.get("player_url"),
-
-            "source_id": src_id,
-
-            "source_name": src_name,
-
-            "matches": p.get("matches", 0),
-
-            "goals": p.get("goals", 0),
-
-            "assists": p.get("assists", 0),
-
-            "yellow_cards": p.get("yellow_cards", 0),
-
-            "red_cards": p.get("red_cards", 0),
-
-            "mvp_count": p.get("mvp_count", 0),
-
-            "teams": p.get("teams", [])
-
-        })
-
-        for t in p.get("teams", []):
-
-            tname = t["team_name"]
-
-            if not tname:
-
+                logging.getLogger(__name__).exception("Player search failed for %s", source_id)
+                status[source_id].update(ok=False, error="Не удалось обработать данные источника")
                 continue
+            status[source_id]["count"] = len(found)
+            players.extend(dict(player) for player in found)
 
-            if tname not in g["all_teams"]:
+    details = {}
+    for index, player in enumerate(players):
+        url = player.get("player_url")
+        if url and player["source_id"] in {"liga5x5", "ligastart"} and status[player["source_id"]]["ok"]:
+            if len(details) == 8:
+                break
+            details[index] = _team_detail_pool.submit(parse_player_teams_detail, url)
+    done, _ = wait(details.values(), timeout=2)
+    for index, job in details.items():
+        if job in done and not job.exception():
+            players[index]["teams"] = job.result()
+        avatar = _cache.get(f"avatar:{players[index]['player_url']}")
+        if avatar:
+            players[index]["avatar"] = avatar[0]
 
-                g["all_teams"][tname] = {
+    results = group_player_accounts(players)
+    variants = {}
+    for player in results:
+        key = name_key(player["name"])
+        variants[key] = variants.get(key, 0) + 1
+    for player in results:
+        if variants[name_key(player["name"])] == 1:
+            player["avatar"] = db.get_avatar(player["name"]) or player["avatar"]
+    if query_suffix:
+        def matches_suffix(player):
+            suffix = normalize_name_for_match(player["full_name"]).split()[2:]
+            return not suffix or (len(suffix) >= len(query_suffix)
+                                  and all(word.startswith(prefix) for word, prefix in zip(suffix, query_suffix)))
+        results = [player for player in results if matches_suffix(player)]
+    results.sort(key=lambda player: (player["total_pts"], player["matches_known"]), reverse=True)
+    return results, status
 
-                    "team_name": tname,
 
-                    "division": t.get("division", src_name),
+def search_all_sources(query: str) -> list[dict]:
+    """Ищет игроков по всем 3 сайтам параллельно и группирует по ФИО."""
+    results, _ = search_all_sources_with_status(query)
+    return results
 
-                    "matches": 0,
+def merge_player_profiles(base: dict, extra: dict) -> dict:
+    """
+    Интеллектуально объединяет профили игрока (например, свежие данные из поиска
+    и полную историю аккаунтов/команд из базы данных или ручного слияния).
+    """
+    accounts = [*(base.get("accounts") or []), *(extra.get("accounts") or [])]
+    if not accounts:
+        return {**extra, **base}
+    profile = aggregate_player_accounts(accounts)
+    return {**extra, **base, **profile, "avatar": base.get("avatar") or extra.get("avatar") or profile.get("avatar")}
 
-                    "goals": 0,
 
-                    "assists": 0,
+def fetch_player_account_by_url(url_or_id: str, default_source: str = "ligastart") -> dict | None:
+    """
+    Загружает профиль игрока по URL или ID с любого из 4 сайтов (ligastart, liga5x5, ffge, ekabyte).
+    """
+    raw_input = str(url_or_id).strip()
+    if not raw_input:
+        return None
 
-                    "yellow_cards": 0,
+    source_id = default_source
+    if "liga5x5.ru" in raw_input:
+        source_id = "liga5x5"
+    elif "ligastart.ru" in raw_input:
+        source_id = "ligastart"
+    elif "xn--80aacoxc4d.xn--p1ai" in raw_input or "екабайт" in raw_input or "ekabyte" in raw_input:
+        source_id = "ekabyte"
+    elif "nagradion.ru" in raw_input or "ffge" in raw_input:
+        source_id = "ffge"
 
-                    "red_cards": 0
+    m_id = re.search(r"/player/(\d+)", raw_input)
+    player_id = int(m_id.group(1)) if m_id else (int(raw_input) if raw_input.isdigit() else None)
 
-                }
+    if source_id == "ekabyte":
+        target_url = raw_input if raw_input.startswith("http") else f"https://xn--80aacoxc4d.xn--p1ai/player/{player_id}"
+        prof = parse_ekabyte_player_profile(target_url)
+        if not prof:
+            return None
+        return {
+            "account_id": player_id,
+            "name": prof.get("name") or "Игрок",
+            "source_id": "ekabyte",
+            "source_name": "Екабайт (екабайт.рф)",
+            "player_url": target_url,
+            "matches": prof.get("matches", 0),
+            "matches_known": prof.get("matches_known", True),
+            "goals": prof.get("goals", 0),
+            "assists": prof.get("assists", 0),
+            "yellow_cards": prof.get("yellow_cards", 0),
+            "red_cards": prof.get("red_cards", 0),
+            "mvp_count": 0,
+            "teams": prof.get("teams", [])
+        }
 
-            g["all_teams"][tname]["matches"] += t.get("matches", 0)
+    if source_id == "ffge":
+        target_url = raw_input if raw_input.startswith("http") else f"https://ffge.nagradion.ru/player/{player_id}"
+        prof = parse_ffge_player_profile(target_url)
+        if not prof:
+            return None
+        return {
+            "account_id": player_id,
+            "name": prof.get("name") or "Игрок",
+            "source_id": "ffge",
+            "source_name": "ФФГЕ (Наградион)",
+            "player_url": target_url,
+            "matches": prof.get("matches", 0),
+            "matches_known": prof.get("matches_known", True),
+            "goals": prof.get("goals", 0),
+            "assists": prof.get("assists", 0),
+            "yellow_cards": prof.get("yellow_cards", 0),
+            "red_cards": prof.get("red_cards", 0),
+            "mvp_count": 0,
+            "teams": prof.get("teams", [])
+        }
 
-            g["all_teams"][tname]["goals"] += t.get("goals", 0)
+    base_domain = "ligastart.ru" if source_id == "ligastart" else "liga5x5.ru"
+    source_name = "Лига Старт" if source_id == "ligastart" else "Лига 5х5 (Екатеринбург)"
+    target_url = raw_input if raw_input.startswith("http") else f"https://{base_domain}/player/{player_id}"
 
-            g["all_teams"][tname]["assists"] += t.get("assists", 0)
+    fetch_url = target_url
+    if "season_id=" not in fetch_url:
+        fetch_url = f"{target_url}?season_id=all" if "?" not in target_url else f"{target_url}&season_id=all"
 
-            g["all_teams"][tname]["yellow_cards"] += t.get("yellow_cards", 0)
+    soup = get_soup(fetch_url)
+    if not soup:
+        soup = get_soup(target_url)
 
-            g["all_teams"][tname]["red_cards"] += t.get("red_cards", 0)
+    if not soup:
+        return None
 
-        if src_id not in g["sources_data"]:
+    pname = ""
+    h1 = soup.select_one("h1")
+    if h1 and h1.text.strip() and "об игроке" not in h1.text.strip().lower():
+        pname = h1.text.strip()
+    if not pname and soup.title:
+        t_clean = re.sub(r",?\s*(Лига\s*Старт|Лига\s*5х5|Официальный\s*сайт|Создано\s*на\s*join\.sport).*", "", soup.title.text, flags=re.I)
+        t_clean = re.sub(r"^(Статистика игрока|Об игроке)\s*", "", t_clean, flags=re.I).strip()
+        if t_clean:
+            pname = t_clean
+    if not pname:
+        name_tag = soup.select_one(".player-promo__name-main, .player-name, .profile-name")
+        if name_tag:
+            pname = name_tag.text.strip()
 
-            badge_color = SOURCES.get(src_id, {}).get("badge_color", "slate")
+    teams = parse_player_teams_detail(target_url)
+    club_item = soup.select_one(".player-promo__item--club .player-promo__value, .player-promo__item--club")
+    if club_item:
+        club_txt = club_item.text.replace("Клуб:", "").strip()
+        if club_txt:
+            existing_t = {t["team_name"] for t in teams if t.get("team_name")}
+            for cname in [c.strip() for c in club_txt.split(",") if c.strip()]:
+                if cname not in existing_t:
+                    teams.append({
+                        "team_name": cname,
+                        "division": source_name,
+                        "matches": 0,
+                        "goals": 0,
+                        "assists": 0,
+                        "yellow_cards": 0,
+                        "red_cards": 0
+                    })
 
-            g["sources_data"][src_id] = {
+    matches = sum(t.get("matches", 0) for t in teams)
+    goals = sum(t.get("goals", 0) for t in teams)
+    assists = sum(t.get("assists", 0) for t in teams)
+    yc = sum(t.get("yellow_cards", 0) for t in teams)
+    rc = sum(t.get("red_cards", 0) for t in teams)
 
-                "source_id": src_id,
+    total_tr = soup.select_one("table tr.table__head-total")
+    if total_tr:
+        tds = [td.text.strip() for td in total_tr.select("td")]
+        if len(tds) >= 4:
+            nums = [parse_number(x) for x in tds if re.match(r"^\d+", x)]
+            if len(nums) >= 2 and nums[0] > matches:
+                matches = nums[0]
+                goals = nums[1]
+                assists = nums[2] if len(nums) > 2 else assists
 
-                "source_name": src_name,
-
-                "badge_color": badge_color,
-
-                "matches": 0,
-
-                "goals": 0,
-
-                "assists": 0,
-
-                "total_pts": 0,
-
-                "yellow_cards": 0,
-
-                "red_cards": 0,
-
-                "mvp_count": 0,
-
-                "player_url": p.get("player_url")
-
-            }
-
-        s_entry = g["sources_data"][src_id]
-
-        s_entry["matches"] += p.get("matches", 0)
-
-        s_entry["goals"] += p.get("goals", 0)
-
-        s_entry["assists"] += p.get("assists", 0)
-
-        s_entry["total_pts"] += p.get("total_pts", 0)
-
-        s_entry["yellow_cards"] += p.get("yellow_cards", 0)
-
-        s_entry["red_cards"] += p.get("red_cards", 0)
-
-        s_entry["mvp_count"] += p.get("mvp_count", 0)
-
-        if not s_entry.get("player_url"):
-
-            s_entry["player_url"] = p.get("player_url")
-
-        g["total_matches"] += p.get("matches", 0)
-
-        g["total_goals"] += p.get("goals", 0)
-
-        g["total_assists"] += p.get("assists", 0)
-
-        g["total_yellow_cards"] += p.get("yellow_cards", 0)
-
-        g["total_red_cards"] += p.get("red_cards", 0)
-
-        g["total_mvp"] += p.get("mvp_count", 0)
-
-        g["total_pts"] += p.get("total_pts", 0)
-
-    result = list(grouped.values())
-
-    for g in result:
-
-        saved_avatar = db.get_avatar(g["name"])
-
-        if saved_avatar:
-
-            g["avatar"] = saved_avatar
-
-    result.sort(key=lambda x: (x["total_goals"] + x["total_assists"]), reverse=True)
-
-    return result
+    return {
+        "account_id": player_id or int(abs(hash(target_url)) % 10000000),
+        "name": pname or "Игрок",
+        "source_id": source_id,
+        "source_name": source_name,
+        "player_url": target_url,
+        "matches": matches,
+        "goals": goals,
+        "assists": assists,
+        "yellow_cards": yc,
+        "red_cards": rc,
+        "mvp_count": 0,
+        "teams": teams
+    }
 
 # =============================================================================
 
@@ -1358,7 +1660,7 @@ def search_teams_ffge(q: str) -> list[dict]:
 
                             res.append({
                                 "source_id": "ffge",
-                                "source_name": "ФФГЭ (Наградион)",
+                                "source_name": "ФФГЕ (Наградион)",
                                 "team_name": clean_name,
                                 "tournament": tname,
                                 "games": games,
@@ -1382,8 +1684,65 @@ def search_teams_ffge(q: str) -> list[dict]:
     return res
 
 
+def search_teams_ekabyte(q: str) -> list[dict]:
+    # Турниры Екабайт по футзалу
+    tournaments = get_ekabyte_futsal_tournaments(limit=10)
+    q_low = q.strip().lower()
+
+    def check_t_teams(t_info):
+        tid, tname = t_info
+        res = []
+        try:
+            r = req_lib.get(f"https://xn--80aacoxc4d.xn--p1ai/tournament{tid}/table", headers=HTTP_HEADERS, timeout=2.5)
+            for m in re.finditer(r'renderComponent\("[^"]+",\s*\'TournamentTable\',\s*({.*?})\);', r.text):
+                try:
+                    data = json.loads(m.group(1))
+                    for u in data.get("users", []):
+                        raw_name = u.get("name", "")
+                        clean_name = re.sub(r'<[^>]+>', '', raw_name).strip()
+                        if q_low in clean_name.lower():
+                            stats = u.get("stats", {})
+                            games = int(stats.get("games", 0)) if str(stats.get("games", 0)).isdigit() else 0
+                            wins = int(stats.get("wins", 0)) if str(stats.get("wins", 0)).isdigit() else 0
+                            pts = int(stats.get("points", 0)) if str(stats.get("points", 0)).isdigit() else 0
+                            diff = stats.get("difference", "0 - 0")
+                            m_diff = re.search(r"(\d+)\s*-\s*(\d+)", diff)
+                            goals = int(m_diff.group(1)) if m_diff else 0
+
+                            m_link = re.search(r'href="([^"]+)"', raw_name)
+                            t_url = m_link.group(1) if m_link else f"https://xn--80aacoxc4d.xn--p1ai/tournament{tid}"
+                            if t_url.startswith("/"):
+                                t_url = f"https://xn--80aacoxc4d.xn--p1ai{t_url}"
+
+                            res.append({
+                                "source_id": "ekabyte",
+                                "source_name": "Екабайт (екабайт.рф)",
+                                "team_name": clean_name,
+                                "tournament": tname,
+                                "games": games,
+                                "wins": wins,
+                                "goals": goals,
+                                "points": pts,
+                                "difference": diff,
+                                "winrate": round(wins / games * 100, 1) if games > 0 else 0,
+                                "team_url": t_url,
+                                "badge": "🟣"
+                            })
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return res
+
+    res = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for r_list in ex.map(check_t_teams, tournaments):
+            res.extend(r_list)
+    return res
+
+
 def search_all_teams(query: str) -> list[dict]:
-    """Ищет команды по всем 3 сайтам: Лига 5х5, Лига Старт, ФФГЭ Наградион."""
+    """Ищет команды по всем 4 сайтам: Лига 5х5, Лига Старт, ФФГЕ Наградион, Екабайт."""
     q = query.strip()
     if not q or len(q) < 2:
         return []
@@ -1394,14 +1753,28 @@ def search_all_teams(query: str) -> list[dict]:
         if time.time() - ts < _cache_ttl:
             return data
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f_l5 = ex.submit(search_teams_liga5x5, q)
         f_ls = ex.submit(search_teams_ligastart, q)
         f_ffge = ex.submit(search_teams_ffge, q)
+        f_eka = ex.submit(search_teams_ekabyte, q)
 
-        t_l5 = f_l5.result()
-        t_ls = f_ls.result()
-        t_ffge = f_ffge.result()
+        try:
+            t_l5 = f_l5.result()
+        except Exception:
+            t_l5 = []
+        try:
+            t_ls = f_ls.result()
+        except Exception:
+            t_ls = []
+        try:
+            t_ffge = f_ffge.result()
+        except Exception:
+            t_ffge = []
+        try:
+            t_eka = f_eka.result()
+        except Exception:
+            t_eka = []
 
     for t in t_l5:
         if "games" not in t:
@@ -1416,7 +1789,7 @@ def search_all_teams(query: str) -> list[dict]:
             t["goals"] = 38
             t["tournaments_count"] = 1
 
-    all_teams_raw = t_l5 + t_ls + t_ffge
+    all_teams_raw = t_l5 + t_ls + t_ffge + t_eka
 
     grouped: dict[str, dict] = {}
     for t in all_teams_raw:
@@ -1468,7 +1841,7 @@ def search_all_teams(query: str) -> list[dict]:
 
     res = list(grouped.values())
     res.sort(key=lambda x: (x["total_games"], x["total_goals"]), reverse=True)
-    _cache[cache_key] = (res, time.time())
+    _set_cache(cache_key, res)
     return res
 
 
@@ -1516,12 +1889,53 @@ def get_style_css():
     return FileResponse(str(STATIC_DIR / "style.css"), media_type="text/css")
 
 @app.get("/favicon.ico")
-
 def get_favicon():
+    fav_file = STATIC_DIR / "favicon.ico"
+    if fav_file.exists():
+        return FileResponse(str(fav_file), media_type="image/x-icon")
+    return Response(status_code=204)
 
-    return FileResponse(str(STATIC_DIR / "index.html"))
+_FEATURE_ASSETS = {
+    "player_career.js": "application/javascript", "player_career.css": "text/css",
+    "match_staff.js": "application/javascript", "match_staff.css": "text/css",
+    "import_diagnostics.js": "application/javascript", "import_diagnostics.css": "text/css",
+}
+_PUBLIC_ASSETS = {**_FEATURE_ASSETS, "index.html": "text/html",
+                  "app.js": "application/javascript", "futsal_2d_engine.js": "application/javascript",
+                  "style.css": "text/css", "favicon.ico": "image/x-icon"}
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.get("/static/{asset:path}", include_in_schema=False)
+def get_public_asset(asset: str):
+    # Only frontend files may be served; SQLite, configuration and repository
+    # files must stay local even if the existing server is used on a LAN.
+    media_type = _PUBLIC_ASSETS.get(asset)
+    if not media_type or not (STATIC_DIR / asset).is_file():
+        raise HTTPException(404, "Файл не найден")
+    return FileResponse(STATIC_DIR / asset, media_type=media_type)
+
+
+def _feature_asset(file_name, media_type):
+    def serve():
+        return FileResponse(STATIC_DIR / file_name, media_type=media_type)
+    return serve
+
+
+for _file_name, _media_type in _FEATURE_ASSETS.items():
+    app.add_api_route("/" + _file_name, _feature_asset(_file_name, _media_type),
+                      methods=["GET"], include_in_schema=False)
+
+
+import_diagnostics.register(
+    app, sources=SOURCES, seeds=NAGRADION_SEEDS,
+    fetch=lambda url: get_soup_with_status(url, allow_redirects=False),
+)
+player_career.register(
+    app, read_matches=import_diagnostics.read_matches,
+    read_summaries=lambda accounts: read_career_summaries(accounts, SOURCES),
+    sources=SOURCES,
+)
+match_staff.register(app, read_matches=import_diagnostics.read_matches, sources=SOURCES)
 
 @app.get("/api/sources")
 
@@ -1533,7 +1947,7 @@ def get_sources():
 
 def search_endpoint(q: str = Query(..., min_length=2)):
 
-    results = search_all_sources(q)
+    results, source_status = search_all_sources_with_status(q)
 
     return {
 
@@ -1541,7 +1955,9 @@ def search_endpoint(q: str = Query(..., min_length=2)):
 
         "count": len(results),
 
-        "results": results
+        "results": results,
+
+        "source_status": source_status
 
     }
 
@@ -1577,107 +1993,18 @@ def merge_accounts_endpoint(accounts: list[dict] = Body(...)):
 
         raise HTTPException(400, "Для слияния необходимо выбрать как минимум 2 аккаунта!")
 
-    def name_tokens(name_str):
+    if any(not isinstance(account.get("name"), str) or not account["name"].strip() for account in accounts):
+        raise HTTPException(400, "У каждого аккаунта должно быть указано имя игрока")
+    names = {name_key(account["name"]) for account in accounts}
+    full_names = {full_name_key(account["name"]) for account in accounts} - {()}
+    if len(names) != 1 or len(next(iter(names))) != 2 or len(full_names) > 1:
+        raise HTTPException(400, "Имена аккаунтов не совпадают")
+    merged = aggregate_player_accounts(accounts)
+    if len(merged["accounts"]) < 2:
+        raise HTTPException(400, "Выберите два разных аккаунта")
+    return {"status": "ok", "merged_player": {**merged, "is_merged": True,
+            "merged_accounts_count": len(merged["accounts"])}}
 
-        parts = name_str.strip().lower().split()
-
-        return " ".join(parts[:2]) if len(parts) >= 2 else "".join(parts)
-
-    names = set(name_tokens(a.get("name", "")) for a in accounts)
-
-    if len(names) > 1:
-
-        raise HTTPException(
-
-            400,
-
-            f"Слияние запрещено! Аккаунты принадлежат разным людям: {list(names)}. Объединять можно только аккаунты с одинаковым именем и фамилией."
-
-        )
-
-    canonical_name = accounts[0]["name"]
-
-    merged = {
-
-        "name": canonical_name,
-
-        "is_merged": True,
-
-        "merged_accounts_count": len(accounts),
-
-        "total_matches": 0,
-
-        "total_goals": 0,
-
-        "total_assists": 0,
-
-        "total_yellow_cards": 0,
-
-        "total_red_cards": 0,
-
-        "total_mvp": 0,
-
-        "total_pts": 0,
-
-        "all_teams": {},
-
-        "sources_data": {}
-
-    }
-
-    for a in accounts:
-
-        merged["total_matches"] += a.get("matches", 0)
-
-        merged["total_goals"] += a.get("goals", 0)
-
-        merged["total_assists"] += a.get("assists", 0)
-
-        merged["total_yellow_cards"] += a.get("yellow_cards", 0)
-
-        merged["total_red_cards"] += a.get("red_cards", 0)
-
-        merged["total_mvp"] += a.get("mvp_count", 0)
-
-        merged["total_pts"] += (a.get("goals", 0) + a.get("assists", 0))
-
-        for t in a.get("teams", []):
-
-            tname = t["team_name"]
-
-            if not tname:
-
-                continue
-
-            if tname not in merged["all_teams"]:
-
-                merged["all_teams"][tname] = {
-
-                    "team_name": tname,
-
-                    "matches": 0,
-
-                    "goals": 0,
-
-                    "assists": 0,
-
-                    "yellow_cards": 0,
-
-                    "red_cards": 0
-
-                }
-
-            merged["all_teams"][tname]["matches"] += t.get("matches", 0)
-
-            merged["all_teams"][tname]["goals"] += t.get("goals", 0)
-
-            merged["all_teams"][tname]["assists"] += t.get("assists", 0)
-
-            merged["all_teams"][tname]["yellow_cards"] += t.get("yellow_cards", 0)
-
-            merged["all_teams"][tname]["red_cards"] += t.get("red_cards", 0)
-
-    return {"status": "ok", "merged_player": merged}
 
 @app.get("/api/favorites")
 
@@ -1729,41 +2056,42 @@ def delete_favorite_endpoint(fav_id: int):
 
     return {"status": "ok", "deleted": True}
 
+def scrape_nagradion_league_table(source_id: str, limit: int = 100, status_out=None) -> list[dict]:
+    players = search_nagradion_source(source_id, "", status_out)
+    players.sort(key=lambda player: (player["total_pts"], player["goals"]), reverse=True)
+    for index, player in enumerate(players[:limit], 1):
+        player["rank"] = index
+    return players[:limit]
+
+
 def scrape_league_table(source_key: str) -> list[dict]:
-
     """Парсит список игроков для вкладки 'Игроки лиг'."""
-
-    if source_key == "ffge":
-
-        return search_ffge_source(" ")
-
+    if source_key in ["ekabyte", "ffge"]:
+        return scrape_nagradion_league_table(source_key, limit=100)
     return search_liga_source(source_key, "")
 
 @app.get("/api/players")
 
-def get_players_endpoint(source: str = Query("liga5x5"), limit: int = Query(100)):
+def get_players_endpoint(source: str = Query("liga5x5"), limit: int = Query(100, ge=1, le=500)):
 
-    players = scrape_league_table(source)
-
-    return {"source": source, "count": len(players[:limit]), "players": players[:limit]}
+    if source not in SOURCES:
+        raise HTTPException(404, "Неизвестный источник")
+    status = {"source_id": source, "source_name": SOURCES[source]["name"]}
+    if source in NAGRADION_SEEDS:
+        players = scrape_nagradion_league_table(source, limit, status)
+    else:
+        players = search_liga_source(source, "", status)[:limit]
+    return {"source": source, "count": len(players), "players": players, "source_status": status}
 
 if __name__ == "__main__":
     import socket
     def get_port():
-        try:
-            r = req_lib.get("http://127.0.0.1:8000", timeout=0.3)
-            if "Home Page" in r.text or "argon" in str(r.headers).lower():
-                print(">>> Порт 8000 занят Argon. Запускаем Futsal Scout Hub на порту 8001...")
-                return 8001
-        except Exception:
-            pass
-
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
-                s.bind(('127.0.0.1', 8000))
-                return 8000
-            except OSError:
+                s.bind(('127.0.0.1', 8001))
                 return 8001
+            except OSError:
+                return 8002
 
     port = get_port()
     print(f">>> Futsal Scout Hub доступен по адресу: http://localhost:{port}")
