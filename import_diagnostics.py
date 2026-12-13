@@ -1,7 +1,7 @@
 """Local import health and auditable, idempotent protocol replacement.
 
 Initial reads work against pre-feature databases. The first observed calendar
-or checked protocol creates only the three tables below. No fixture data is
+or checked protocol creates only the import tables below. No fixture data is
 inserted into the user's store. All external requests are user-triggered.
 """
 from __future__ import annotations
@@ -12,14 +12,14 @@ import logging
 import re
 import time
 from contextlib import closing, contextmanager
-from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Body, HTTPException, Request
 
 import db
 from import_adapters import (BASE, NAGRADION, STATS, catalog, details, field_id, league_url,
-                             parse_calendar, parse_protocol, local_path)
+                             parse_calendar, parse_protocol, local_path, supplemental_events_url, merge_events)
 
 logger = logging.getLogger(__name__)
 DEFAULTS = {
@@ -39,13 +39,24 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS import_changes (
         id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, tournament_id TEXT NOT NULL,
         match_id TEXT NOT NULL, changed_at REAL NOT NULL, changes TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS import_progress (
+        source_id TEXT NOT NULL, tournament_id TEXT NOT NULL, revision REAL NOT NULL,
+        next_offset INTEGER, future INTEGER, PRIMARY KEY(source_id,tournament_id))""",
 )
 LABELS = {"ok": "Загружено", "unknown": "Причина неизвестна", "unpublished": "Протокол не опубликован",
-          "request_error": "Ошибка запроса", "parse_error": "Ошибка разбора", "pending": "Не проверено"}
+          "request_error": "Ошибка запроса", "parse_error": "Ошибка разбора", "pending": "Не проверено",
+          "partial": "Загружено частично", "empty": "Нет завершённых матчей",
+          "ignored": "Есть более свежая проверка"}
 MATCH_FIELDS = ("tournament_name", "season", "format", "date", "home_team", "away_team",
                 "home_score", "away_score", "canonical_match_id")
 PLAYER_FIELDS = ("name", "team", "played", "in_protocol", *STATS)
 BATCH = 24
+_active_lock = Lock()
+_active = set()
+
+
+class ImportBusy(RuntimeError):
+    """Another manual request is already fetching this tournament."""
 
 
 def _dump(data):
@@ -68,8 +79,16 @@ def _transaction():
         yield conn
 
 
-def _exists(conn):
-    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_calendars'").fetchone())
+def _exists(conn, table="import_calendars"):
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
+
+
+def _is_current(conn, sid, tid, revision):
+    if revision is None:
+        return True
+    row = conn.execute("SELECT revision FROM import_progress WHERE source_id=? AND tournament_id=?",
+                       (sid, tid)).fetchone()
+    return bool(row and row[0] == revision)
 
 
 def _source(source):
@@ -93,8 +112,12 @@ def _player(source, raw):
     if not pid:
         raise ValueError("У игрока в протоколе нет идентификатора")
     pid = field_id(pid)
-    out = {"player_id": pid, "player_url": BASE[source] + "/player/" + pid,
+    member = raw.get("public_profile_id")
+    member = field_id(member) if source in NAGRADION and _number(member) else None
+    out = {"player_id": pid, "player_url": BASE[source] + "/player/" + (member or pid),
            "name": raw.get("name") or None, "team": raw.get("team") or raw.get("team_name") or None}
+    if member:
+        out["public_profile_id"] = member
     for key in STATS:
         value = _number(raw.get(key))
         if raw.get(key + "_known") is False and not value:
@@ -209,14 +232,22 @@ def _rebuild_nagradion_rollup(conn, sid, tid, title, at):
     records = {key: _load(payload, []) for key, payload in conn.execute(
         "SELECT snapshot_key,payload FROM source_snapshots WHERE namespace=?", (namespace,))}
     total, cols = {}, ("matches", "protocol_matches", *STATS)
+    aliases = {}
+    for rows in records.values():
+        for p in rows:
+            member = p.get("public_profile_id")
+            if member:
+                aliases.setdefault(str(p["player_id"]), set()).add(str(member))
     partial = expected is None or any(f"/tournament{tid}/match/{i}" not in records for i in expected)
     for route, rows in records.items():
         if expected is not None and route.rsplit("/", 1)[-1] not in expected:
             continue
         for p in rows:
-            key = (str(p["player_id"]), p.get("team"))
+            known = aliases.get(str(p["player_id"]), ())
+            member = p.get("public_profile_id") or (next(iter(known)) if len(known) == 1 else p["player_id"])
+            key = (str(member), p.get("team"))
             player = total.setdefault(key, dict(
-                name=p.get("name"), player_id=p["player_id"], team=p.get("team"), tournament_id=tid,
+                name=p.get("name"), player_id=int(member), team=p.get("team"), tournament_id=tid,
                 division=title, player_url=BASE[sid] + "/player/" + key[0],
                 protocol_url=BASE[sid] + route, protocols_partial=partial, matches_known=True,
                 assists_known=True, **dict.fromkeys(cols, 0)))
@@ -235,23 +266,31 @@ def refresh_nagradion_rollup(source_id, tournament_id, title):
         return _rebuild_nagradion_rollup(conn, source_id, tournament_id, title, time.time())
 
 
-def save_protocol(match, *, now=None):
+def save_protocol(match, *, now=None, revision=None, warning=None):
     """Replace exactly one successful protocol, recording corrections in the same transaction."""
     at = time.time() if now is None else now
     new = _normalize(match)
     key = tuple(new[k] for k in ("source_id", "tournament_id", "match_id"))
     with _transaction() as conn:
         old, success, last = _old_match(conn, *key)
-        if max(last or 0, success or 0) > at:
+        if max(last or 0, success or 0) > at or not _is_current(conn, *key[:2], revision):
             return {"changed": False, "ignored": True, "changes": []}
         # A source may not echo our independently confirmed equivalence link.
         if old and old.get("canonical_match_id") and not new.get("canonical_match_id"):
             new["canonical_match_id"] = old["canonical_match_id"]
+        # A failed, optional timeline is not permission to remove a previously
+        # verified goal or event-only scorer. Keep that snapshot, mark the attempt.
+        if warning and old and sum(p.get("goals") or 0 for p in old["players"]) > sum(
+                p.get("goals") or 0 for p in new["players"]):
+            conn.execute("""UPDATE import_protocols SET checked_at=?, status='partial', detail=?
+                WHERE source_id=? AND tournament_id=? AND match_id=?""", (at, warning, *key))
+            return {"changed": False, "changes": [], "kept": True}
         diff = _changes(old, new) if old else []
-        conn.execute("""INSERT INTO import_protocols VALUES(?,?,?,?,?,?,'ok',NULL)
+        conn.execute("""INSERT INTO import_protocols VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(source_id,tournament_id,match_id) DO UPDATE SET protocol=excluded.protocol,
-            status='ok', detail=NULL, checked_at=excluded.checked_at, success_at=excluded.success_at""",
-                     (*key, _dump(new), at, at))
+            status=excluded.status, detail=excluded.detail, checked_at=excluded.checked_at,
+            success_at=excluded.success_at""",
+                     (*key, _dump(new), at, at, "partial" if warning else "ok", warning))
         if diff:
             conn.execute("""INSERT INTO import_changes(source_id,tournament_id,match_id,changed_at,changes)
                          VALUES(?,?,?,?,?)""", (*key, at, _dump(diff)))
@@ -259,65 +298,161 @@ def save_protocol(match, *, now=None):
     return {"changed": not old or bool(diff), "changes": diff, "created": old is None}
 
 
-def _failed(source, tid, mid, status, detail, *, now=None):
+def _failed(source, tid, mid, status, detail, *, now=None, revision=None):
     at = time.time() if now is None else now
     with _transaction() as conn:
         old, success, last = _old_match(conn, source, tid, mid)
-        if max(last or 0, success or 0) > at:
-            return
+        if max(last or 0, success or 0) > at or not _is_current(conn, source, tid, revision):
+            return False
         conn.execute("""INSERT INTO import_protocols VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(source_id,tournament_id,match_id) DO UPDATE SET status=excluded.status,
             detail=excluded.detail, checked_at=excluded.checked_at""",
                      (source, tid, mid, _dump(old) if old else None, at, success, status, detail))
+        return True
 
 
-def _calendar(source, tid, title, games, status, message, at):
+def _calendar(source, tid, title, games, status, message, at, *, manual=False, future=None, background=False):
+    """Accept only a current calendar. Persist its cursor with the same transaction."""
     with _transaction() as conn:
+        key = (source, tid)
+        prior = conn.execute("SELECT * FROM import_calendars WHERE source_id=? AND tournament_id=?", key).fetchone()
+        if prior and prior["checked_at"] > at:
+            return False
+        old = _load(prior["calendar"]) if prior else None
+        existing = conn.execute("SELECT * FROM import_progress WHERE source_id=? AND tournament_id=?",
+                                key).fetchone()
+        pending = existing and existing["next_offset"] is not None
+        if background:
+            with _active_lock:
+                if (db.DB_PATH, source, tid) in _active:
+                    return False
+            if pending:
+                if games is None or (old or {}).keys() != games.keys():
+                    return False
+                title = prior["title"]
+        if status == "partial" and old:
+            # A failed round must not erase matches belonging to the other round.
+            games = {**old, **games}
         conn.execute("""INSERT INTO import_calendars VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(source_id,tournament_id) DO UPDATE SET
             title=CASE WHEN excluded.calendar IS NOT NULL THEN excluded.title ELSE title END,
             calendar=coalesce(excluded.calendar,calendar),success_at=coalesce(excluded.success_at,success_at),
-            checked_at=excluded.checked_at,status=excluded.status,detail=excluded.detail
-            WHERE excluded.checked_at>=checked_at""",
-                     (source, tid, title, _dump(games) if games is not None else None,
-                      at, at if games is not None else None, status, message))
+            checked_at=excluded.checked_at,status=excluded.status,detail=excluded.detail""",
+                     (*key, title, _dump(games) if games is not None else None,
+                      at, at if status == "ok" else None, status, message))
+        if games is not None:
+            # An overlapping background refresh of the same fixtures must not
+            # rewind an in-flight manual pass. A changed list invalidates its offsets.
+            if not manual and pending and (old or {}).keys() == games.keys():
+                conn.execute("UPDATE import_progress SET future=? WHERE source_id=? AND tournament_id=?",
+                             (future, *key))
+            else:
+                conn.execute("""INSERT INTO import_progress VALUES(?,?,?,?,?)
+                    ON CONFLICT(source_id,tournament_id) DO UPDATE SET
+                    revision=excluded.revision,next_offset=excluded.next_offset,future=excluded.future""",
+                             (*key, at, 0 if manual and games else None, future))
+        return True
 
 
-def record_calendar(source_id, tournament_id, tournament_name, matches, *, now=None):
+def record_calendar(source_id, tournament_id, tournament_name, matches, *, now=None,
+                    manual=False, future=None, warning=None, background=False):
     sid, tid = _source(source_id), field_id(tournament_id)
     records = {}
     for item in matches:
         mid = field_id(item["match_id"])
         data = {**item, "tournament_name": tournament_name}
         records[mid] = _match(sid, tid, mid, data)
-    _calendar(sid, tid, tournament_name, records, "ok", None, time.time() if now is None else now)
-    return records
+    if _calendar(sid, tid, tournament_name, records, "partial" if warning else "ok", warning,
+                 time.time() if now is None else now, manual=manual, future=future, background=background):
+        return records
+    return None
+
+
+def _blocked(status):
+    return bool(status.get("blocked") or status.get("status_code") in {401, 403, 429, 468})
 
 
 def _status(status):
     if not status or not any(status.get(k) for k in ("status_code", "error", "blocked")):
         return "unknown", "Причину не удалось установить"
     code = status.get("status_code")
-    detail = f"HTTP {code}" if code else "Нет ответа источника"
-    if status.get("blocked"):
+    detail = f"HTTP {code}" if code else (status.get("error") or "Нет ответа источника")
+    if _blocked(status):
         detail += " · доступ ограничен источником"
     return "request_error", detail
 
 
-def observe_calendar(source_id, tournament_id, name, page, status, *, now=None):
+def _extra_rounds(source, tid, meta, fetch):
+    """Read only bounded, same-tournament round links supplied by the public calendar."""
+    base = league_url(source, tid)
+    rows, future, warnings, blocked = [], 0, [], False
+    seen = set()
+    for url in meta.get("round_urls", []):
+        parts = urlsplit(url)
+        query = parse_qs(parts.query, keep_blank_values=True)
+        if (url.partition("?")[0] != base or parts.fragment or set(query) - {"round_id", "type"}
+                or query.get("type", ["dates"]) != ["dates"] or len(query.get("round_id", [])) != 1
+                or not re.fullmatch(r"[0-9]{1,16}", query["round_id"][0])):
+            warnings.append("Неизвестная ссылка на этап календаря")
+            continue
+        rid = query["round_id"][0]
+        if rid in seen:
+            continue
+        if len(seen) >= 8:
+            warnings.append("Проверены не все этапы большого календаря")
+            break
+        seen.add(rid)
+        page, status = _get(fetch, url)
+        if page is None:
+            warnings.append(f"Этап {rid}: {_status(status)[1]}")
+            if _blocked(status):
+                blocked = True
+                break
+            continue
+        extra = {}
+        try:
+            matches = parse_calendar(source, tid, page, meta=extra)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            matches = None
+        if matches is None:
+            warnings.append(f"Этап {rid}: календарь не распознан")
+        else:
+            rows.extend(matches)
+            future += extra.get("future", 0)
+    return rows, future, "; ".join(warnings[:3]) or None, blocked
+
+
+def observe_calendar(source_id, tournament_id, name, page, status, *, now=None, fetch=None, outcome=None):
     sid, tid = _source(source_id), field_id(tournament_id)
     at = time.time() if now is None else now
+    output = outcome if outcome is not None else {}
     if page is None:
         reason, message = _status(status)
     else:
         try:
-            matches = parse_calendar(sid, tid, page)
+            meta = {}
+            matches = parse_calendar(sid, tid, page, meta=meta)
             if matches is not None:
-                return record_calendar(sid, tid, name, matches, now=at)
+                future = meta.get("future", 0)
+                warning = None
+                if fetch and meta.get("round_urls"):
+                    extra, upcoming, warning, blocked = _extra_rounds(sid, tid, meta, fetch)
+                    matches = [*matches, *extra]
+                    future += upcoming
+                    output["blocked"] = blocked
+                games = record_calendar(sid, tid, name, matches, now=at, manual=fetch is not None,
+                                        future=future, warning=warning, background=fetch is None)
+                if games is None:
+                    output.update(status="ignored", detail=LABELS["ignored"])
+                else:
+                    output.update(status="partial" if warning else "ok", detail=warning)
+                return games
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             logger.warning("Calendar mismatch: %s/%s", sid, tid)
         reason, message = "parse_error", "Структура календаря не распознана"
-    _calendar(sid, tid, name, None, reason, message, at)
+    if not _calendar(sid, tid, name, None, reason, message, at, background=fetch is None):
+        reason, message = "ignored", LABELS["ignored"]
+    output.update(status=reason, detail=message, blocked=_blocked(status))
     return None
 
 
@@ -330,8 +465,30 @@ def _calendar_record(source, tid, mid):
         return _load(result["calendar"], {}).get(mid, {}) if result else {}
 
 
-def observe_protocol(source_id, tournament_id, name, path, protocol, match_status, *, now=None):
-    source, tid, mid = _source(source_id), field_id(tournament_id), field_id(str(path).rstrip("/").split("/")[-1])
+def _supplement(source, tid, mid, protocol, current, fetch):
+    """An optional event tab can establish extra goals, never invalidate a roster."""
+    warning = "Не удалось подтвердить все голы на вкладке «События»"
+    try:
+        url = supplemental_events_url(source, tid, mid, protocol, current)
+        if not url:
+            return current, None, False
+        if url != BASE[source] + f"/match/{mid}?active=events":
+            return current, warning, False
+        page, status = _get(fetch, url)
+        if page is None:
+            return current, f"{warning}: {_status(status)[1]}", _blocked(status)
+        merged = merge_events(source, current, page)
+        if merged:
+            return merged, None, False
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        logger.warning("Match events mismatch: %s/%s/%s", source, tid, mid)
+    return current, warning, False
+
+
+def observe_protocol(source_id, tournament_id, name, path, protocol, match_status, *,
+                     now=None, revision=None, fetch=None):
+    source, tid = _source(source_id), field_id(tournament_id)
+    mid = field_id(urlsplit(str(path)).path.rstrip("/").split("/")[-1])
     at = time.time() if now is None else now
     if protocol is None:
         reason, message = _status(match_status)
@@ -341,17 +498,23 @@ def observe_protocol(source_id, tournament_id, name, path, protocol, match_statu
             if data and not data.get("unpublished"):
                 previous = _calendar_record(source, tid, mid)
                 current = {**previous, **{k: v for k, v in data.items() if v is not None},
-                           "source_id": source, "tournament_id": tid, "tournament_name": name, "match_id": mid}
-                saved = save_protocol(current, now=at)
-                return {"status": "ok", **saved}
+                           "source_id": source, "tournament_id": tid,
+                           "tournament_name": previous.get("tournament_name") or name, "match_id": mid}
+                warning, blocked = None, False
+                if fetch is not None and source not in NAGRADION:
+                    current, warning, blocked = _supplement(source, tid, mid, protocol, current, fetch)
+                saved = save_protocol(current, now=at, revision=revision, warning=warning)
+                latest = "ignored" if saved.get("ignored") else "partial" if warning else "ok"
+                return {"status": latest, "detail": warning, "blocked": blocked, **saved}
             if data:
                 reason, message = "unpublished", "Источник указал, что протокола пока нет"
             else:
                 reason, message = "parse_error", "Не распознаны данные протокола"
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             reason, message = "parse_error", "Некорректная структура протокола"
-    _failed(source, tid, mid, reason, message, now=at)
-    return {"status": reason, "changed": False}
+    if not _failed(source, tid, mid, reason, message, now=at, revision=revision):
+        return {"status": "ignored", "changed": False, "ignored": True, "detail": LABELS["ignored"]}
+    return {"status": reason, "changed": False, "detail": message}
 
 
 def _state(*, include_history=False, seeds=None):
@@ -362,7 +525,8 @@ def _state(*, include_history=False, seeds=None):
         entry = tournaments.setdefault(key, {"source_id": sid, "tournament_id": key[1],
                                              "tournament_name": name or f"Турнир {tid}", "status": "pending",
                                              "checked_at": None, "success_at": None, "detail": None,
-                                             "summary_at": None, "summary_rows": None, "calendar": None})
+                                             "summary_at": None, "summary_rows": None, "calendar": None,
+                                             "revision": None, "next": None, "future": None})
         if name:
             entry["tournament_name"] = name
         return entry
@@ -375,12 +539,19 @@ def _state(*, include_history=False, seeds=None):
         conn.execute("BEGIN")
         legacy = conn.execute("""SELECT namespace,snapshot_key,payload,fetched_at FROM source_snapshots
            WHERE namespace LIKE '%:protocols:%' OR namespace LIKE '%:tournaments:v1'
-           OR snapshot_key IN ('catalog-v2','catalog-v3','import-catalog') ORDER BY fetched_at""")
+           OR snapshot_key IN ('catalog-v2','catalog-v3','import-catalog','import-catalog-status') ORDER BY fetched_at""")
         for namespace, key, raw, at in legacy:
             sid, _, group = namespace.partition(":")
             if sid not in BASE:
                 continue
             if not group:
+                if key == "import-catalog-status":
+                    latest = _load(raw, {})
+                    cached.setdefault(sid, {}).update(catalog_status=latest.get("status"),
+                                                      catalog_detail=latest.get("detail"), catalog_checked_at=at)
+                    continue
+                if key == "import-catalog":
+                    cached.setdefault(sid, {}).update(catalog_success_at=at)
                 for pair in _load(raw, []) or []:
                     if isinstance(pair, (list, tuple)) and len(pair) == 2 and str(pair[0]).isdigit():
                         tournament(sid, field_id(pair[0]), pair[1])
@@ -402,11 +573,15 @@ def _state(*, include_history=False, seeds=None):
         if include_history:
             for sid, count, at in conn.execute("""SELECT namespace,COUNT(*),MAX(fetched_at)
                       FROM source_snapshots WHERE snapshot_key LIKE 'search:%' GROUP BY namespace"""):
-                cached[sid] = {"queries": count, "search_at": at}
+                cached.setdefault(sid, {}).update(queries=count, search_at=at)
         if _exists(conn):
             for row in conn.execute("SELECT * FROM import_calendars"):
                 tour = tournament(row["source_id"], row["tournament_id"], row["title"])
                 tour.update(calendar=_load(row["calendar"]), **{k: row[k] for k in ("status", "detail", "checked_at", "success_at")})
+            if _exists(conn, "import_progress"):
+                for row in conn.execute("SELECT * FROM import_progress"):
+                    tour = tournament(row["source_id"], row["tournament_id"])
+                    tour.update(revision=row["revision"], next=row["next_offset"], future=row["future"])
             for row in conn.execute("SELECT * FROM import_protocols"):
                 key = (row["source_id"], row["tournament_id"], row["match_id"])
                 data = _load(row["protocol"])
@@ -419,6 +594,11 @@ def _state(*, include_history=False, seeds=None):
                 for row in conn.execute("SELECT * FROM import_changes ORDER BY id DESC LIMIT 200"):
                     history.append({**dict(row), "changes": _load(row["changes"], [])})
     return tournaments, matches, history, cached
+
+
+def _stale(state):
+    return bool(state.get("protocol") and state.get("status") != "ok"
+                and state.get("success_at") != state.get("checked_at"))
 
 
 def read_matches():
@@ -438,15 +618,34 @@ def read_matches():
             data["tournament_name"] = tournament["tournament_name"]
         for key, value in details(data["tournament_name"]).items():
             data[key] = data.get(key) or value
-        data.update(last_success=state["success_at"], stale=state["status"] != "ok", import_status=state["status"])
+        data.update(last_success=state["success_at"], stale=_stale(state), import_status=state["status"])
         result.append(data)
+    # Backfill the public link in views of older snapshots only when a newer
+    # protocol proves the alias on the same provider. Never match by name.
+    aliases = {}
+    for match in result:
+        if match["source_id"] not in NAGRADION:
+            continue
+        for person in match["players"]:
+            if person.get("public_profile_id"):
+                aliases.setdefault((match["source_id"], person["player_id"]), set()).add(person["public_profile_id"])
+    if aliases:
+        for match in result:
+            sid = match["source_id"]
+            for person in match["players"]:
+                known = aliases.get((sid, person["player_id"]), ())
+                if not person.get("public_profile_id") and len(known) == 1:
+                    member = next(iter(known))
+                    person.update(public_profile_id=member, player_url=BASE[sid] + "/player/" + member)
     return result
 
 
 def diagnostics(*, sources=None, seeds=None):
     tournaments, states, history, search = _state(include_history=True, seeds=seeds)
     leagues = {sid: {"source_id": sid, "name": (sources or {}).get(sid, {}).get("name", sid),
-                     "tournaments": [], "source_url": league_url(sid), **search.get(sid, {})}
+                     "tournaments": [], "source_url": league_url(sid),
+                     "catalog_status": "pending", "catalog_checked_at": None, "catalog_success_at": None,
+                     "catalog_detail": None, **search.get(sid, {})}
                for sid in BASE}
     by_tour = {}
     for sid, tid, mid in states:
@@ -462,25 +661,30 @@ def diagnostics(*, sources=None, seeds=None):
             info = (calendar or {}).get(mid, {})
             in_calendar = mid in known if calendar is not None else None
             loaded += int(bool(data) and in_calendar is not False)
-            status = state.get("status", "unknown")
+            status = state.get("status", "pending")
             row = {k: (data or {}).get(k) if (data or {}).get(k) is not None else info.get(k)
                    for k in ("home_team", "away_team", "home_score", "away_score", "date")}
             rows.append({**row, "match_id": mid, "in_calendar": in_calendar, "loaded": bool(data),
-                         "status": status, "detail": state.get("detail"), "last_success": state.get("success_at"),
+                         "status": status, "stale": _stale(state), "detail": state.get("detail"),
+                         "last_success": state.get("success_at"),
                          "checked_at": state.get("checked_at"), "protocol_url": league_url(sid, tid, mid),
                          "players": len(data["players"]) if data else None})
         rows.sort(key=lambda row: (row["date"] or "", row["match_id"]), reverse=True)
         last_ok = max([r["last_success"] or 0 for r in rows] + [tour["summary_at"] or 0, tour["success_at"] or 0])
+        protocol_at = max((r["last_success"] or 0 for r in rows if r["loaded"]), default=0)
         tour.update(completed=expected, loaded=loaded, last_success=last_ok or None,
+                    last_protocol_success=protocol_at or None,
                     need_attention=sum(r["status"] != "ok" for r in rows),
-                    stale=sum(r["loaded"] and r["status"] != "ok" for r in rows),
+                    stale=sum(r["stale"] for r in rows),
                     matches=rows, calendar_url=league_url(sid, tid))
         leagues[sid]["tournaments"].append(tour)
     for league in leagues.values():
         tours = league["tournaments"]
         tours.sort(key=lambda t: (-(t["last_success"] or t["checked_at"] or 0), t["tournament_name"].casefold()))
         league["loaded"] = sum(t["loaded"] for t in tours)
+        league["last_protocol_success"] = max((t["last_protocol_success"] or 0 for t in tours), default=0) or None
         league["need_attention"] = sum(t["need_attention"] + int(t["status"] not in ("ok", "pending")) for t in tours)
+        league["need_attention"] += int(league["catalog_status"] not in ("ok", "pending"))
         league["last_success"] = max([t["last_success"] or 0 for t in tours] + [league.get("search_at") or 0]) or None
     return {"sources": list(leagues.values()), "history": history, "labels": LABELS}
 
@@ -488,45 +692,136 @@ def diagnostics(*, sources=None, seeds=None):
 def _get(fetch, url):
     try:
         page, status = fetch(url)
-        if not status.get("ok", page is not None) or status.get("blocked") or not 200 <= (status.get("status_code") or 200) < 300:
+        if (not status.get("ok", page is not None) or _blocked(status)
+                or not 200 <= (status.get("status_code") or 200) < 300):
             return None, status
         return page, status
-    except (OSError, TimeoutError, ConnectionError):
+    except TimeoutError:
+        return None, {"ok": False, "error": "Источник не ответил вовремя"}
+    except OSError:
         return None, {"ok": False, "error": "Не удалось подключиться"}
 
 
 def discover(sid, fetch):
     sid = _source(sid)
+    at = time.time()
     page, status = _get(fetch, league_url(sid))
+    pairs = {}
     if page is None:
-        return {"status": "request_error", "detail": _status(status)[1]}
-    pairs = catalog(sid, page)
-    if not pairs:
-        return {"status": "parse_error", "detail": "Не удалось распознать список турниров"}
+        reason, message = _status(status)
+    else:
+        try:
+            pairs = {field_id(tid): name for tid, name in catalog(sid, page).items()}
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            logger.warning("Catalog mismatch: %s", sid)
+        reason, message = ("ok", None) if pairs else ("parse_error", "Не удалось распознать список турниров")
+    result = {"status": reason, "detail": message, "count": len(pairs), "blocked": _blocked(status)}
     with _transaction() as conn:
-        prior = conn.execute("SELECT payload FROM source_snapshots WHERE namespace=? AND snapshot_key='import-catalog'",
-                             (sid,)).fetchone()
-        combined = dict(_load(prior[0], [])) if prior else {}
-        combined.update(pairs)
-        _upsert_snapshot(conn, sid, "import-catalog", list(combined.items()), time.time())
-    return {"status": "ok", "count": len(pairs)}
+        latest = conn.execute("""SELECT MAX(fetched_at) FROM source_snapshots WHERE namespace=?
+            AND snapshot_key IN ('import-catalog-status','import-catalog')""", (sid,)).fetchone()[0]
+        if latest and latest > at:
+            return {"status": "ignored", "detail": LABELS["ignored"], "count": 0}
+        _upsert_snapshot(conn, sid, "import-catalog-status", result, at)
+        if pairs:
+            prior = conn.execute("SELECT payload FROM source_snapshots WHERE namespace=? AND snapshot_key='import-catalog'",
+                                 (sid,)).fetchone()
+            combined = dict(_load(prior[0], [])) if prior else {}
+            combined.update(pairs)
+            _upsert_snapshot(conn, sid, "import-catalog", list(combined.items()), at)
+    return result
 
 
-def recheck(source_id, tournament_id, fetch, *, match_id=None, title=None, offset=0, revision=None):
+def _advance(sid, tid, revision, start, end):
+    """Advance a single pass only. A stale caller cannot rewind or finish a newer run."""
+    with _transaction() as conn:
+        changed = conn.execute("""UPDATE import_progress SET next_offset=?
+            WHERE source_id=? AND tournament_id=? AND revision=? AND next_offset=?""",
+             (end, sid, tid, revision, start))
+        return changed.rowcount == 1
+
+
+def _snapshot(sid, tid):
+    """Read one calendar and the protocol keys, not every player's history for each batch."""
+    with closing(db.get_db()) as conn:
+        conn.execute("BEGIN")
+        saved, known, loaded = {}, set(), set()
+        if _exists(conn):
+            row = conn.execute("SELECT * FROM import_calendars WHERE source_id=? AND tournament_id=?",
+                               (sid, tid)).fetchone()
+            if row:
+                saved.update(calendar=_load(row["calendar"]), tournament_name=row["title"],
+                             status=row["status"], detail=row["detail"])
+            if _exists(conn, "import_progress"):
+                progress = conn.execute("SELECT * FROM import_progress WHERE source_id=? AND tournament_id=?",
+                                        (sid, tid)).fetchone()
+                if progress:
+                    saved.update(next=progress["next_offset"], revision=progress["revision"], future=progress["future"])
+            for mid, present in conn.execute("""SELECT match_id,protocol IS NOT NULL FROM import_protocols
+                                              WHERE source_id=? AND tournament_id=?""", (sid, tid)):
+                known.add(mid)
+                if present:
+                    loaded.add(mid)
+        # Pre-diagnostics releases only indexed protocol rows in source_snapshots.
+        if sid in NAGRADION:
+            for key, payload in conn.execute("SELECT snapshot_key,payload FROM source_snapshots WHERE namespace=?",
+                                             (f"{sid}:protocols:{tid}",)):
+                route = re.fullmatch(rf"/tournament{tid}/match/(\d+)", key)
+                if route and route[1] not in loaded and _legacy(sid, tid, route[1], _load(payload)):
+                    loaded.add(route[1])
+                    known.add(route[1])
+        if not saved.get("tournament_name"):
+            for raw, in conn.execute("""SELECT payload FROM source_snapshots WHERE namespace=?
+                   AND snapshot_key IN ('catalog-v2','catalog-v3','import-catalog') ORDER BY fetched_at DESC""", (sid,)):
+                name = next((pair[1] for pair in _load(raw, []) if isinstance(pair, list)
+                             and len(pair) == 2 and str(pair[0]) == tid), None)
+                if name:
+                    saved["tournament_name"] = name
+                    break
+    if saved.get("calendar") is not None:
+        loaded.intersection_update(saved["calendar"])
+    return saved, known, len(loaded)
+
+
+def recheck(source_id, tournament_id, fetch, *, match_id=None, title=None,
+            offset=0, revision=None, restart=False, batch_size=None):
+    """Check one bounded batch; the database, not the browser, owns the resume token."""
     sid, tid = _source(source_id), field_id(tournament_id)
-    if not isinstance(offset, int) or offset < 0 or offset % BATCH:
-        raise ValueError("Неверная позиция в календаре")
-    tournaments, states, _, _ = _state()
-    saved = tournaments.get((sid, tid), {})
-    title = title or saved.get("tournament_name") or f"Турнир {tid}"
+    key = (db.DB_PATH, sid, tid)
+    with _active_lock:
+        if key in _active:
+            raise ImportBusy("Этот турнир уже проверяется. Обновите экран после загрузки.")
+        _active.add(key)
+    try:
+        return _run_batch(sid, tid, fetch, match_id, title, offset, revision, restart, batch_size)
+    finally:
+        with _active_lock:
+            _active.discard(key)
+
+
+def _run_batch(sid, tid, fetch, match_id, title, offset, revision, restart, batch_size):
+    size = BATCH if batch_size is None else batch_size
+    if (type(offset) is not int or offset < 0 or type(size) is not int or not 1 <= size <= BATCH
+            or type(restart) is not bool or (restart and (offset or revision is not None))
+            or (match_id is not None and (offset or revision is not None or restart))):
+        raise ValueError("Неверная позиция в календаре или размер пачки")
+    saved, known, loaded = _snapshot(sid, tid)
+    title = title or saved.get("tournament_name") or dict(DEFAULTS.get(sid, ())).get(tid) or f"Турнир {tid}"
+    result = dict(checked=0, changed=0, failures=0, warnings=0, saved=0, ignored=0, loaded=loaded, blocked=False,
+                  next=None, revision=None, calendar_loaded=False, calendar_status=saved.get("status", "pending"),
+                  total=len(saved.get("calendar") or {}), offset=0, processed=0, future=saved.get("future"),
+                  resumed=False, detail=None)
     if match_id is not None:
         mid = field_id(match_id)
-        if mid not in (saved.get("calendar") or {}) and (sid, tid, mid) not in states:
+        if mid not in (saved.get("calendar") or {}) and mid not in known:
             raise ValueError("Матч отсутствует в календаре и сохранённых протоколах")
         mids = [mid]
-    elif offset:
-        if revision is None or revision != saved.get("success_at") or saved.get("calendar") is None:
-            raise ValueError("Календарь изменился. Перепроверьте турнир заново.")
+    elif not restart and (offset or revision is not None or saved.get("next") is not None):
+        if not offset and revision is None:
+            offset, revision = saved["next"], saved["revision"]
+            result["resumed"] = True
+        if (revision is None or revision != saved.get("revision") or offset != saved.get("next")
+                or saved.get("calendar") is None):
+            raise ValueError("Календарь или прогресс изменился. Обновите экран и продолжите импорт.")
         mids = sorted(saved["calendar"], key=int)
     else:
         revision = time.time()
@@ -535,23 +830,75 @@ def recheck(source_id, tournament_id, fetch, *, match_id=None, title=None, offse
             heading = page.select_one("h1,h2")
             if heading:
                 title = heading.get_text(" ", strip=True)[:240] or title
-        games = observe_calendar(sid, tid, title, page, status, now=revision)
+        outcome = {}
+        games = observe_calendar(sid, tid, title, page, status, now=revision, fetch=fetch, outcome=outcome)
+        result.update(calendar_status=outcome["status"], detail=outcome.get("detail"),
+                      blocked=bool(outcome.get("blocked")))
         if games is None:
-            return {"status": "request_error" if page is None else "parse_error", "checked": 0,
-                    "changed": 0, "detail": _status(status)[1] if page is None else "Календарь не распознан"}
-        mids = sorted(games, key=int)
+            return {**result, "status": outcome["status"]}
+        # Partial calendars retain previously known matches from unavailable divisions.
+        saved, _, loaded = _snapshot(sid, tid)
+        if saved.get("revision") != revision:
+            return {**result, "status": "ignored", "detail": LABELS["ignored"], "loaded": loaded}
+        mids = sorted(saved["calendar"], key=int)
+        result.update(calendar_loaded=True, future=saved.get("future"), loaded=loaded)
+    result.update(total=len(mids), offset=offset, revision=revision, processed=offset)
+    if result["blocked"]:
+        return {**result, "status": "request_error"}
+    if not mids:
+        if result["calendar_status"] == "partial":
+            return {**result, "status": "partial"}
+        return {**result, "status": "empty", "detail": (
+            "В календаре есть матчи, но ни у одного нет подтверждённого результата" if result["future"] else "В календаре нет завершённых матчей")}
 
-    def refresh(mid):
+    # Sequential dispatch is deliberate: never start another request after a restriction.
+    errors = []
+    for mid in mids[offset:offset + size]:
         at = time.time()
         page, status = _get(fetch, league_url(sid, tid, mid))
-        return observe_protocol(sid, tid, title, mid, page, status, now=at)
+        item = observe_protocol(sid, tid, title, mid, page, status, now=at, revision=revision, fetch=fetch)
+        result["checked"] += 1
+        result["changed"] += int(item["changed"])
+        result["saved"] += int(item["status"] in ("ok", "partial") and not item.get("kept"))
+        result["ignored"] += int(item.get("ignored", False))
+        if item["status"] == "partial":
+            result["warnings"] += 1
+            result["detail"] = result["detail"] or item["detail"]
+        elif item["status"] not in ("ok", "ignored"):
+            errors.append(item)
+        if _blocked(status) or item.get("blocked"):
+            result.update(blocked=True, detail=item.get("detail") or _status(status)[1])
+            break
+        result["processed"] += 1
+        if item.get("ignored") and revision is not None:
+            current, _, _ = _snapshot(sid, tid)
+            if current.get("revision") != revision:
+                break
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="manual-import") as pool:
-        results = list(pool.map(refresh, mids[offset:offset + BATCH]))
-    end = offset + len(results)
-    return {"status": "ok", "checked": len(results), "changed": sum(bool(r["changed"]) for r in results),
-            "failures": sum(r["status"] != "ok" for r in results), "revision": revision,
-            "total": len(mids), "next": end if end < len(mids) else None}
+    result["failures"] = len(errors)
+    result["loaded"] = _snapshot(sid, tid)[2]
+    cursor = result["processed"] if result["processed"] < len(mids) else None
+    if match_id is None:
+        if not _advance(sid, tid, revision, offset, cursor):
+            return {**result, "status": "ignored", "detail": LABELS["ignored"]}
+        # A restriction ends this pass. Only a subsequent explicit action retries this ID.
+        if not result["blocked"]:
+            result["next"] = cursor
+    if result["blocked"]:
+        result["status"] = "request_error"
+    elif errors:
+        kinds = {item["status"] for item in errors}
+        result["status"] = "partial" if result["saved"] or len(kinds) > 1 else errors[0]["status"]
+        result["detail"] = result["detail"] or errors[0]["detail"]
+    elif result["warnings"]:
+        result["status"] = "partial"
+    elif not result["saved"]:
+        result.update(status="ignored", detail=LABELS["ignored"])
+    elif match_id is None and saved.get("status") != "ok":
+        result.update(status="partial", detail=saved.get("detail"))
+    else:
+        result["status"] = "ok"
+    return result
 
 
 def _local(request):
@@ -584,6 +931,9 @@ def register(app, *, sources, fetch, seeds=None):
             tid = field_id(payload.get("tournament_id"))
             options = dict((seeds or {}).get(sid, ()))
             return recheck(sid, tid, fetch, match_id=payload.get("match_id"), title=options.get(tid),
-                           offset=payload.get("offset", 0), revision=payload.get("revision"))
+                           offset=payload.get("offset", 0), revision=payload.get("revision"),
+                           restart=payload.get("restart", False), batch_size=payload.get("batch_size"))
+        except ImportBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc

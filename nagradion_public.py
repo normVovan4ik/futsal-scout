@@ -85,8 +85,10 @@ def protocol_players(data):
                     key = fields.get(data.read(event, "type", str))
                     if key:
                         stats[key] += data.read(event, "count", int) or 1
+                member_id = data.read(player, "memberId", int)
                 entry = {
                     "name": name, "player_id": player_id, "team": team_name,
+                    **({"public_profile_id": member_id} if member_id > 0 else {}),
                     "protocol_matches": 1, "matches": 0, "matches_known": False,
                     "assists_known": False, **stats,
                 }

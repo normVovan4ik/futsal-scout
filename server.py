@@ -56,7 +56,7 @@ import db
 import import_diagnostics
 import match_staff
 import player_career
-from career_sources import read_career_summaries
+from career_sources import parse_joinsport_profile_rows, profile_id, read_career_summaries
 from nagradion_public import PublicPageData, catalog_entries
 
 # =============================================================================
@@ -160,9 +160,15 @@ def get_soup_with_status(url: str, *, allow_redirects: bool = True) -> tuple[Bea
     try:
 
         options = {} if allow_redirects else {"allow_redirects": False}
-        r = req_lib.get(url, headers=HTTP_HEADERS, timeout=(3, 6), **options)
+        # The public Nagradion HTML can take longer on a cold tournament page.
+        # Keep the legacy live-search deadline for requests that aren't imports.
+        slow_import = not allow_redirects and urlparse(url).hostname in {
+            urlparse(SOURCES[sid]["base_url"]).hostname for sid in ("ffge", "ekabyte")
+        }
+        r = req_lib.get(url, headers=HTTP_HEADERS, timeout=(4, 18) if slow_import else (3, 6), **options)
         if not allow_redirects and 300 <= r.status_code < 400:
             return None, {"ok": False, "status_code": r.status_code, "blocked": False,
+                          "location": r.headers.get("Location"),
                           "error": f"Перенаправление источника (HTTP {r.status_code})"}
 
         if r.status_code == 468 or "/.safeline/" in r.text:
@@ -216,19 +222,57 @@ def get_soup_with_status(url: str, *, allow_redirects: bool = True) -> tuple[Bea
 
         }
 
-    except Exception as e:
+    except req_lib.exceptions.Timeout:
+        return None, {"ok": False, "status_code": None, "blocked": False,
+                      "transient": True, "error": "Источник не ответил вовремя"}
+    except req_lib.exceptions.SSLError:
+        return None, {"ok": False, "status_code": None, "blocked": False,
+                      "error": "Не удалось проверить защищённое соединение"}
+    except req_lib.exceptions.ConnectionError:
+        return None, {"ok": False, "status_code": None, "blocked": False,
+                      "transient": True, "error": "Не удалось подключиться к источнику"}
+    except req_lib.exceptions.RequestException:
+        return None, {"ok": False, "status_code": None, "blocked": False,
+                      "error": "Не удалось получить страницу источника"}
 
-        return None, {
 
-            "ok": False,
+def fetch_import_page(url):
+    """Follow at most two HTTPS redirects on the selected league; retry once."""
+    allowed = {urlparse(source["base_url"]).hostname for source in SOURCES.values()}
+    origin = urlparse(url).hostname
 
-            "status_code": None,
+    def trusted(candidate):
+        try:
+            parsed = urlparse(candidate)
+            host = (parsed.hostname or "").encode("idna").decode("ascii")
+            return (parsed.scheme == "https" and host == origin and host in allowed
+                    and parsed.username is None and parsed.password is None
+                    and parsed.port in (None, 443))
+        except (ValueError, UnicodeError):
+            return False
 
-            "blocked": False,
+    if not trusted(url):
+        return None, {"ok": False, "error": "Недопустимый адрес источника"}
+    current, hops, retried = url, 0, False
+    while True:
+        page, status = get_soup_with_status(current, allow_redirects=False)
+        code = status.get("status_code")
+        if status.get("blocked"):
+            return None, status
+        if status.get("location") and code in {301, 302, 303, 307, 308} and hops < 2:
+            try:
+                target = urljoin(current, status["location"])
+            except ValueError:
+                target = ""
+            if trusted(target) and target != current:
+                current, hops = target, hops + 1
+                continue
+        if not retried and (status.get("transient") or code in {502, 503, 504}):
+            retried = True
+            time.sleep(0.35)
+            continue
+        return page, status
 
-            "error": str(e),
-
-        }
 
 def get_soup(url: str) -> BeautifulSoup | None:
 
@@ -264,12 +308,14 @@ def is_small_sided_football(title, sport=""):
     return bool(SMALL_SIDED_LABEL.search(label))
 
 
-def get_nagradion_catalog(source_id):
+def get_nagradion_catalog(source_id, health=None):
     saved = db.get_source_snapshot(source_id, "catalog-v3")
     if saved and time.time() - saved[1] < 1800:
         return saved[0], True
     previous = saved or db.get_source_snapshot(source_id, "catalog-v2")
-    soup, _ = get_soup_with_status(SOURCES[source_id]["base_url"] + "/tournament-plan")
+    soup, status = get_soup_with_status(SOURCES[source_id]["base_url"] + "/tournament-plan", allow_redirects=False)
+    if health is not None:
+        health.update(status)
     tournaments = {}
     if soup:
         public = PublicPageData(soup)
@@ -354,7 +400,16 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
             _set_cache(f"avatar:{player_url}", src)
             break
 
-    table = soup.select_one("table")
+    scoped = urlparse(player_url)
+    sid = next((sid for sid in ("liga5x5", "ligastart")
+                if scoped.hostname == urlparse(SOURCES[sid]["base_url"]).hostname), None)
+    pid = profile_id({"player_url": player_url}, SOURCES[sid]) if sid else None
+    authoritative = parse_joinsport_profile_rows(soup) if pid else []
+    if authoritative:
+        db.save_source_snapshot(sid, f"joinsport-profile-v1:{pid}", authoritative)
+
+    table = soup.select_one("table.table--player") or soup.select_one("table")
+    has_season_rows = bool(table and table.select_one(".table__season-total"))
 
     teams_stats = {}
 
@@ -374,6 +429,8 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
 
                 )
 
+                if has_season_rows and "table__season-total" not in tr.get("class", ()):
+                    continue
                 if team_name and re.match(r"^\d+$", tds[1]) and re.match(r"^\d+", tds[2]):
 
                     matches = int(tds[1])
@@ -926,11 +983,22 @@ def parse_nagradion_table(soup, source_id, tournament_id, tournament_name):
 
 
 def refresh_nagradion_index(source_id):
-    catalog, catalog_ok = get_nagradion_catalog(source_id)
+    catalog_health = {}
+    catalog, catalog_ok = get_nagradion_catalog(source_id, catalog_health)
     namespace = source_id + ":tournaments:v1"
     saved = db.get_source_snapshots(namespace)
     now = time.time()
     base = SOURCES[source_id]["base_url"]
+    if catalog_health.get("blocked") or catalog_health.get("status_code") in {502, 503, 504} or catalog_health.get("transient"):
+        # An unavailable catalog is not proof of zero results. Do not fan out
+        # into all seed tournaments while that league is refusing requests.
+        with _index_lock:
+            _index_health[source_id] = ({
+                "ok": False, "blocked": bool(catalog_health.get("blocked")),
+                "detail": catalog_health.get("error"), "status_code": catalog_health.get("status_code"),
+                "loaded_tournaments": len(saved), "total_tournaments": len(catalog), "catalog_ok": False,
+            }, now)
+        return
     limited = Event()
     seed_ids = {tournament_id for tournament_id, _ in NAGRADION_SEEDS[source_id]}
     active = [tour for tour in catalog if tour[0] in seed_ids]
@@ -989,7 +1057,7 @@ def refresh_nagradion_index(source_id):
 
 def refresh_public_protocols(source_id, tournament_id, name, base, limited):
     checked_at = time.time()
-    page, status = get_soup_with_status(f"{base}/tournament{tournament_id}/calendar")
+    page, status = fetch_import_page(f"{base}/tournament{tournament_id}/calendar")
     games = import_diagnostics.observe_calendar(source_id, tournament_id, name, page, status, now=checked_at)
     if status.get("blocked"):
         limited.set()
@@ -1005,7 +1073,7 @@ def refresh_public_protocols(source_id, tournament_id, name, base, limited):
         if limited.is_set():
             break
         checked_at = time.time()
-        protocol, match_status = get_soup_with_status(base + path)
+        protocol, match_status = fetch_import_page(base + path)
         import_diagnostics.observe_protocol(source_id, tournament_id, name, path, protocol, match_status,
                                             now=checked_at)
         if match_status.get("blocked"):
@@ -1035,7 +1103,8 @@ def read_nagradion_index(source_id):
     health.setdefault("ok", False)
     health["stale"] = not health["ok"] and bool(saved) and not refreshing
     health["error"] = "" if health["ok"] else (
-        "Обновляем статистику турниров" if refreshing else "Часть статистики турниров недоступна"
+        "Обновляем статистику турниров" if refreshing
+        else health.get("detail") or "Часть статистики турниров недоступна"
     )
     if saved:
         health["fetched_at"] = max(timestamp for _, timestamp in saved.values())
@@ -1290,6 +1359,53 @@ def group_player_accounts(players):
 _team_detail_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="player-teams")
 
 
+def search_imported_accounts(query):
+    """Find source-scoped identities from last-good protocols, even with the league offline."""
+    tokens = normalize_name_for_match(query).split()
+    groups = {}
+    seen = set()
+    for match in import_diagnostics.read_matches():
+        sid = match["source_id"]
+        if sid not in SOURCES:
+            continue
+        key = match.get("canonical_match_id") or (match["tournament_id"], match["match_id"])
+        for person in match.get("players", []):
+            name = person.get("name")
+            pid = person.get("player_id")
+            words = normalize_name_for_match(name).split()
+            if not pid or not words or not all(any(word.startswith(t) for word in words) for t in tokens):
+                continue
+            public = person.get("public_profile_id")
+            identity = (sid, str(public or pid))
+            if (identity, key) in seen:
+                continue
+            seen.add((identity, key))
+            account = groups.setdefault(identity, {
+                "source_id": sid, "source_name": SOURCES[sid]["name"], "player_id": str(public or pid),
+                "player_url": person.get("player_url"), "name": name, "teams": [],
+                "protocol_matches": 0, "imported_only": True, "matches_known": True,
+                "assists_known": True, **dict.fromkeys((*PLAYER_STAT_FIELDS, "mvp_count"), 0),
+            })
+            team_name = person.get("team")
+            team = next((t for t in account["teams"] if t["team_name"] == team_name), None)
+            if team is None and team_name:
+                team = {"team_name": team_name, "division": SOURCES[sid]["name"],
+                        "matches_known": True, "assists_known": True, **dict.fromkeys(PLAYER_STAT_FIELDS, 0)}
+                account["teams"].append(team)
+            account["protocol_matches"] += 1
+            for item in (account, team):
+                if item is None:
+                    continue
+                item["matches_known"] &= isinstance(person.get("played"), bool)
+                item["matches"] += int(person.get("played") is True)
+                item["assists_known"] &= person.get("assists") is not None
+                for field in PLAYER_STAT_FIELDS[1:]:
+                    item[field] += read_match_count(person.get(field)) or 0
+    for account in groups.values():
+        account["total_pts"] = account["goals"] + account["assists"]
+    return groups
+
+
 def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, dict]]:
     q = query.strip()
     status = {source_id: {"source_id": source_id, "source_name": source["name"],
@@ -1319,10 +1435,23 @@ def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, di
             status[source_id]["count"] = len(found)
             players.extend(dict(player) for player in found)
 
+    imported = search_imported_accounts(lookup)
+    for player in players:
+        local = imported.pop(account_identity(player), None)
+        if local:
+            player["protocol_matches"] = local["protocol_matches"]
+            status[local["source_id"]]["imported_count"] = status[local["source_id"]].get("imported_count", 0) + 1
+    for local in imported.values():
+        health = status[local["source_id"]]
+        health["imported_count"] = health.get("imported_count", 0) + 1
+        health["count"] += 1
+        players.append(local)
+
     details = {}
     for index, player in enumerate(players):
         url = player.get("player_url")
-        if url and player["source_id"] in {"liga5x5", "ligastart"} and status[player["source_id"]]["ok"]:
+        if (url and not player.get("imported_only") and player["source_id"] in {"liga5x5", "ligastart"}
+                and status[player["source_id"]]["ok"]):
             if len(details) == 8:
                 break
             details[index] = _team_detail_pool.submit(parse_player_teams_detail, url)
@@ -1928,14 +2057,79 @@ for _file_name, _media_type in _FEATURE_ASSETS.items():
 
 import_diagnostics.register(
     app, sources=SOURCES, seeds=NAGRADION_SEEDS,
-    fetch=lambda url: get_soup_with_status(url, allow_redirects=False),
+    fetch=fetch_import_page,
 )
+
+
+def refresh_career_profiles(accounts):
+    """Refresh selected, source-scoped public profiles only; never search by name here."""
+    def refresh(sid, pid):
+        source = SOURCES[sid]
+        url = source["base_url"] + "/player/" + pid
+        if sid in {"liga5x5", "ligastart"}:
+            prior = db.get_source_snapshot(sid, f"joinsport-profile-v1:{pid}")
+            if not prior or time.time() - prior[1] >= 1800:
+                _cache.pop(f"teams:{url}", None)
+                parse_player_teams_detail(url)
+            return
+        key = f"profile-v1:{pid}"
+        previous = db.get_source_snapshot(sid, key)
+        if previous and time.time() - previous[1] < 1800:
+            return
+        tournaments = previous[0].get("tournaments", ()) if previous and isinstance(previous[0], dict) else ()
+        aliases = profile_aliases.get((sid, pid), ())
+        public_id = next(iter(aliases)) if len(aliases) == 1 else pid
+        parsed = parse_nagradion_player_profile(public_id, base_domain=urlparse(source["base_url"]).hostname,
+                                               include_tournaments=tournaments)
+        if parsed and parsed.get("career_rows"):
+            db.save_source_snapshot(sid, key, {"profile": parsed, "tournaments": list(tournaments)})
+
+    selected = list(dict.fromkeys((account["source_id"], profile_id(account, SOURCES[account["source_id"]]))
+                                   for account in accounts if account.get("source_id") in SOURCES))
+    selected = [(sid, pid) for sid, pid in selected if pid and len(pid) <= 16]
+    wanted = set(selected)
+    profile_aliases = {}
+    if any(sid in NAGRADION_SEEDS for sid, _ in wanted):
+        for record in import_diagnostics.read_matches():
+            sid = record["source_id"]
+            if sid not in NAGRADION_SEEDS:
+                continue
+            for player in record["players"]:
+                identity = (sid, str(player["player_id"]))
+                member = str(player.get("public_profile_id") or "")
+                if identity in wanted and member.isdecimal():
+                    profile_aliases.setdefault(identity, set()).add(member)
+    batch = selected[:4]
+    jobs = {_team_detail_pool.submit(refresh, sid, pid): (sid, pid) for sid, pid in batch}
+    done, pending = wait(jobs, timeout=7)
+    result = []
+    for job, (sid, pid) in jobs.items():
+        key = f"joinsport-profile-v1:{pid}" if sid in {"liga5x5", "ligastart"} else f"profile-v1:{pid}"
+        stored = db.get_source_snapshot(sid, key)
+        fresh = stored and time.time() - stored[1] < 1800
+        if job in pending and not fresh:
+            status = "pending"
+        elif fresh:
+            status = "ok"
+        else:
+            status = "stale" if stored else "unavailable"
+        if job in done and job.exception():
+            logging.getLogger(__name__).warning("Career profile update failed for %s", sid)
+        result.append({"source_name": SOURCES[sid]["name"], "status": status})
+    return result + [{"source_name": SOURCES[sid]["name"], "status": "not_checked"}
+                     for sid, _ in selected[4:]]
+
+
+def read_import_health():
+    return import_diagnostics.diagnostics(sources=SOURCES)
+
 player_career.register(
     app, read_matches=import_diagnostics.read_matches,
     read_summaries=lambda accounts: read_career_summaries(accounts, SOURCES),
-    sources=SOURCES,
+    sources=SOURCES, read_diagnostics=read_import_health, refresh_profiles=refresh_career_profiles,
 )
-match_staff.register(app, read_matches=import_diagnostics.read_matches, sources=SOURCES)
+match_staff.register(app, read_matches=import_diagnostics.read_matches, sources=SOURCES,
+                     read_diagnostics=read_import_health)
 
 @app.get("/api/sources")
 

@@ -1,5 +1,7 @@
 """Offline examples: real SQLite transactions and synthetic source responses only."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import tempfile
 from threading import Event
@@ -83,6 +85,7 @@ class ImportHealthTests(unittest.TestCase):
 
         initial = imports.recheck("ffge", 41, fetch, title=TITLE)
         self.assertEqual((initial["checked"], initial["changed"], initial["failures"]), (20, 18, 2))
+        self.assertEqual((initial["status"], initial["saved"], initial["loaded"]), ("partial", 18, 18))
         tour = self.tour()
         self.assertEqual((tour["completed"], tour["loaded"], tour["need_attention"]), (20, 18, 2))
         self.assertEqual({m["match_id"]: m["status"] for m in tour["matches"] if not m["loaded"]},
@@ -99,7 +102,8 @@ class ImportHealthTests(unittest.TestCase):
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["match_id"], "20")
         self.assertEqual([(c["player_id"], c["field"], c["before"], c["after"]) for c in history[0]["changes"]],
-                         [("1", "goals", 1, 0), ("2", "goals", 0, 1)])
+                         [("1", "played", True, None), ("1", "goals", 1, 0),
+                      ("2", "played", None, True), ("2", "goals", 0, 1)])
         self.assertEqual(imports.recheck("ffge", 41, fetch, match_id=20)["changed"], 0)
         self.assertEqual(imports.recheck("ffge", 41, fetch)["changed"], 0)
         self.assertEqual(imports.diagnostics()["history"], history)
@@ -109,6 +113,7 @@ class ImportHealthTests(unittest.TestCase):
         self.assertEqual((match["format"], match["season"], match["date"]), ("5×5", "26/27", "2026-11-01"))
         self.assertEqual([p["goals"] for p in match["players"]], [0, 1])
         self.assertIsNone(match["players"][0]["played"])
+        self.assertTrue(match["players"][1]["played"])  # a goal is evidence beyond a listing
         self.assertIsNone(match["players"][0]["assists"])
         summary, _ = db.get_source_snapshot("ffge:tournaments:v1", "41")
         self.assertEqual({p["player_id"]: p["goals"] for p in summary}, {1: 18, 2: 1})
@@ -150,7 +155,7 @@ class ImportHealthTests(unittest.TestCase):
     def test_background_refresh_preserves_newer_normalized_protocol(self):
         base = BASE["ffge"]
 
-        def fetch(url):
+        def fetch(url, **kwargs):
             if url.endswith("/calendar"):
                 return calendar(1), OK
             imports.observe_protocol("ffge", 41, TITLE, 1, protocol(2, assist=1), OK)
@@ -201,6 +206,235 @@ class ImportHealthTests(unittest.TestCase):
             self.assertTrue(row["protocol_url"].startswith(BASE[row["source_id"]] + "/match/8"))
         self.assertIsNone(parse_protocol("ligastart", html('<aside><a href="/player/5">N</a></aside>')))
         self.assertIsNone(parse_calendar("liga5x5", "41", html("<h1>Лига</h1>")))
+
+    def test_calendar_only_is_not_protocol_success_and_empty_is_distinct(self):
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            return html("<p>Нет завершённых матчей</p>"), OK
+
+        reply = imports.recheck("ffge", 41, fetch)
+        self.assertEqual((reply["status"], reply["calendar_loaded"], reply["saved"]), ("empty", True, 0))
+        self.assertEqual(calls, [league_url("ffge", 41)])
+        self.assertIsNone(self.tour()["last_protocol_success"])
+        self.assertIsNotNone(self.tour()["success_at"])
+        self.assertEqual(self.tour()["future"], 0)
+        upcoming = imports.recheck("ffge", 41, lambda _: (calendar(0), OK))
+        self.assertEqual((upcoming["status"], upcoming["future"], upcoming["checked"]), ("empty", 1, 0))
+        self.assertEqual(imports.read_matches(), [])
+
+    def test_progress_recovers_from_sqlite_not_from_browser_and_keeps_old_schema(self):
+        with closing(db.get_db()) as conn, conn:
+            for statement in imports.SCHEMA[:3]:  # pre-progress database
+                conn.execute(statement)
+            conn.execute("INSERT INTO favorites(name, notes) VALUES('Имя Фамилия', 'не менять')")
+            conn.execute("INSERT INTO player_avatars(player_name, avatar) VALUES('игрок', 'мой аватар')")
+        self.assertEqual(imports.read_matches(), [])
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            return (calendar(5) if url.endswith("/calendar") else protocol()), OK
+
+        first = imports.recheck("ffge", 41, fetch, title=TITLE, batch_size=2)
+        self.assertEqual((first["processed"], first["saved"], self.tour()["next"]), (2, 2, 2))
+        self.assertEqual([m["status"] for m in self.tour()["matches"]].count("pending"), 3)
+        # Neither a changed background calendar nor a loaded catalog may rewind this pass.
+        self.assertIsNone(imports.observe_calendar("ffge", 41, "Фоновый", calendar(1), OK))
+        imports.observe_calendar("ffge", 41, "Фоновый", calendar(5), OK)
+        self.assertEqual(self.tour()["tournament_name"], TITLE)
+        db.init_db()
+        calls.clear()
+        resumed = imports.recheck("ffge", 41, fetch, batch_size=2)
+        self.assertTrue(resumed["resumed"])
+        self.assertFalse(resumed["calendar_loaded"])
+        self.assertEqual((resumed["offset"], resumed["processed"], resumed["next"]), (2, 4, 4))
+        self.assertEqual(calls, [league_url("ffge", 41, 3), league_url("ffge", 41, 4)])
+        with self.assertRaises(ValueError):
+            imports.recheck("ffge", 41, fetch, offset=2, revision=first["revision"])
+        finished = imports.recheck("ffge", 41, fetch, offset=4, revision=resumed["revision"])
+        self.assertEqual((finished["next"], finished["loaded"], self.tour()["next"]), (None, 5, None))
+        self.assertEqual(len(imports.read_matches()), 5)
+        with closing(db.get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT notes FROM favorites").fetchone()[0], "не менять")
+            self.assertEqual(conn.execute("SELECT avatar FROM player_avatars").fetchone()[0], "мой аватар")
+
+    def test_restriction_stops_current_pass_and_next_explicit_action_can_resume(self):
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            if url.endswith("/calendar"):
+                return calendar(5), OK
+            if url.endswith("/2"):
+                return None, {"status_code": 429}
+            return protocol(), OK
+
+        failed = imports.recheck("ffge", 41, fetch)
+        self.assertEqual(calls, [league_url("ffge", 41), league_url("ffge", 41, 1), league_url("ffge", 41, 2)])
+        self.assertTrue(failed["blocked"])
+        self.assertEqual((failed["status"], failed["saved"], failed["next"]), ("request_error", 1, None))
+        self.assertEqual((self.tour()["loaded"], self.tour()["next"]), (1, 1))
+        self.assertIn("429", failed["detail"])
+        retry = imports.recheck("ffge", 41, lambda _: (protocol(), OK))
+        self.assertEqual((retry["offset"], retry["saved"], retry["loaded"]), (1, 4, 5))
+
+    def test_current_attempt_failure_differs_from_saved_count(self):
+        imports.record_calendar("ffge", 41, TITLE, [{"match_id": 1}])
+        imports.observe_protocol("ffge", 41, TITLE, 1, protocol(), OK)
+        last_good = self.tour()["last_protocol_success"]
+        def timeout(_):
+            raise TimeoutError
+        for fetch, expected in [
+            (timeout, "request_error"), (lambda _: (None, {"status_code": 502}), "request_error"),
+            (lambda _: (html("<div id='app'></div>"), OK), "parse_error"),
+            (lambda _: (html("<p>Протокол не опубликован</p>"), OK), "unpublished"),
+        ]:
+            with self.subTest(expected):
+                reply = imports.recheck("ffge", 41, fetch, match_id=1)
+                self.assertEqual((reply["status"], reply["saved"], reply["loaded"]), (expected, 0, 1))
+                self.assertTrue(reply["detail"])
+                self.assertEqual(self.tour()["last_protocol_success"], last_good)
+                self.assertTrue(imports.read_matches()[0]["stale"])
+        self.assertEqual(imports.diagnostics()["history"], [])
+        unchanged = imports.recheck("ffge", 41, lambda _: (protocol(), OK), match_id=1)
+        self.assertEqual((unchanged["saved"], unchanged["changed"], unchanged["loaded"]), (1, 0, 1))
+
+    def test_late_calendar_cannot_launch_outdated_protocol_requests(self):
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            imports.record_calendar("ffge", 41, "Новый", [{"match_id": 8}])
+            return calendar(1), OK
+
+        response = imports.recheck("ffge", 41, fetch)
+        self.assertEqual(response["status"], "ignored")
+        self.assertEqual(calls, [league_url("ffge", 41)])
+        self.assertEqual([m["match_id"] for m in self.tour()["matches"]], ["8"])
+        self.assertEqual(imports.read_matches(), [])
+
+    def test_overlap_does_not_queue_network_or_replace_newer_scorer(self):
+        imports.record_calendar("ffge", 41, TITLE, [{"match_id": 1}])
+        started, release = Event(), Event()
+        def delayed(_):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return protocol(1), OK
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(imports.recheck, "ffge", 41, delayed, match_id="1")
+            try:
+                self.assertTrue(started.wait(5))
+                with self.assertRaises(imports.ImportBusy):
+                    imports.recheck("ffge", "41", lambda _: self.fail("duplicate request"))
+                imports.observe_protocol("ffge", 41, TITLE, 1, protocol(2), OK)
+                self.assertEqual(imports.recheck("ekabyte", 41, lambda _: (calendar(0), OK))["checked"], 0)
+            finally:
+                release.set()
+            self.assertEqual(old.result()["status"], "ignored")
+        self.assertEqual([row["goals"] for row in imports.read_matches()[0]["players"]], [0, 1])
+        self.assertEqual(imports.diagnostics()["history"], [])
+
+    def test_catalog_failure_keeps_success_and_late_list_is_ignored(self):
+        catalog = html('<a href="/tournament/41">Футзал 5×5</a>')
+        successful = imports.discover("liga5x5", lambda _: (catalog, OK))
+        self.assertEqual(successful["count"], 1)
+        def league():
+            return next(s for s in imports.diagnostics()["sources"] if s["source_id"] == "liga5x5")
+        success_at = league()["catalog_success_at"]
+        def delayed(_):
+            imports.discover("liga5x5", lambda _: (None, {"status_code": 502}))
+            return html('<a href="/tournament/41">Устаревший заголовок</a>'), OK
+
+        self.assertEqual(imports.discover("liga5x5", delayed)["status"], "ignored")
+        self.assertEqual((league()["catalog_status"], league()["catalog_success_at"]), ("request_error", success_at))
+        self.assertEqual(self.tour("liga5x5")["tournament_name"], "Футзал 5×5")
+        self.assertIsNone(league()["last_protocol_success"])
+        self.assertEqual(imports.read_matches(), [])
+
+    def test_rounds_are_bounded_deduplicated_and_partial_data_is_preserved(self):
+        base = league_url("ligastart", 41)
+        urls = [base + f"?round_id={rid}&type=dates" for rid in (2, 3, 4)]
+        calls = []
+        def calendar_parser(sid, tid, page, *, meta):
+            if page == "main":
+                meta["round_urls"] = [urls[0], urls[0], "https://elsewhere.test/calendar?round_id=5", *urls[1:]]
+                return [{"match_id": 1}]
+            return [{"match_id": 1}, {"match_id": 2}]
+
+        roster = html("""<table class="protocol"><tr><th>Игрок</th><th>Команда</th><th>Г</th></tr>
+            <tr><td><a href="/player/3">Игрок 3</a></td><td>А</td><td>1</td></tr></table>""")
+        def fetch(url):
+            calls.append(url)
+            if url == base:
+                return "main", OK
+            if url == urls[0]:
+                return "extra", OK
+            if url == urls[1]:
+                return None, {"status_code": 502}
+            if url == urls[2]:
+                return "last", OK
+            return roster, OK
+
+        with patch.object(imports, "parse_calendar", side_effect=calendar_parser):
+            reply = imports.recheck("ligastart", 41, fetch, title=TITLE)
+            self.assertEqual((reply["status"], reply["total"], reply["saved"]), ("partial", 2, 2))
+            self.assertIn("502", reply["detail"])
+            self.assertEqual(calls, [base, *urls, league_url("ligastart", 41, 1), league_url("ligastart", 41, 2)])
+            calls.clear()
+            def blocked(url):
+                if url == urls[0]:
+                    calls.append(url)
+                    return None, {"status_code": 403, "blocked": True}
+                return fetch(url)
+
+            stopped = imports.recheck("ligastart", 41, blocked, title=TITLE)
+            self.assertEqual((stopped["status"], stopped["loaded"], stopped["saved"]), ("request_error", 2, 0))
+            self.assertEqual(calls, [base, urls[0]])
+            self.assertEqual(self.tour("ligastart")["completed"], 2)
+
+    def test_optional_events_add_scorer_retain_stronger_copy_and_stop_on_access_limit(self):
+        sid, tid = "liga5x5", "41"
+        games = html("""<table>
+          <tr><td><a href="/team/1">Дом</a></td><td><a href="/match/8">1 - 0</a></td>
+              <td><a href="/team/2">Гости</a></td></tr>
+          <tr><td><a href="/match/9">0 - 0</a></td></tr></table>""")
+        roster = html("""<a href="/match/8?active=events">События</a>
+            <table class="protocol"><tr><th>Игрок</th><th>Команда</th><th>Г</th></tr>
+            <tr><td><a href="/player/3">Игрок 3</a></td><td>Дом</td><td>0</td></tr></table>""")
+        timeline = html("""<a class="blk-matchheader__score-list" href="/match/8"></a>
+            <div class="timeline__item"><div class="timeline__event">
+            <i class="timeline__icon" title="Гол"></i><a class="timeline__name" href="/player/4">Игрок 4</a>
+            </div><div class="timeline__event"></div></div>""")
+        extra = BASE[sid] + "/match/8?active=events"
+        pages = {league_url(sid, tid): (games, OK), league_url(sid, tid, 8): (roster, OK),
+                 extra: (None, {"status_code": 429, "blocked": True})}
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            return pages[url]
+
+        limited = imports.recheck(sid, tid, fetch, title=TITLE)
+        self.assertEqual(calls, list(pages))
+        self.assertTrue(limited["blocked"])
+        self.assertEqual((limited["warnings"], limited["saved"], limited["loaded"]), (1, 1, 1))
+        first, = imports.read_matches()
+        self.assertFalse(first["stale"])
+        self.assertEqual(first["import_status"], "partial")
+        pages[extra] = timeline, OK
+        complete = imports.recheck(sid, tid, fetch, match_id=8)
+        self.assertEqual((complete["status"], complete["saved"], complete["loaded"]), ("ok", 1, 1))
+        richer, = imports.read_matches()
+        extra_player = next(p for p in richer["players"] if p["player_id"] == "4")
+        self.assertEqual((extra_player["in_protocol"], extra_player["played"], extra_player["goals"]), (False, True, 1))
+        self.assertIsNone(extra_player["assists"])
+        pages[extra] = None, {"status_code": 502}
+        fallback = imports.recheck(sid, tid, fetch, match_id=8)
+        self.assertEqual((fallback["status"], fallback["saved"], fallback["loaded"]), ("partial", 0, 1))
+        self.assertIn("502", fallback["detail"])
+        current, = imports.read_matches()
+        self.assertTrue(current["stale"])
+        self.assertEqual(current["last_success"], richer["last_success"])
+        self.assertEqual(current["players"], richer["players"])
+        self.assertEqual(len(imports.diagnostics()["history"]), 1)
 
     def test_only_loopback_same_origin_and_approved_numeric_selectors(self):
         def check(client, host, origin):

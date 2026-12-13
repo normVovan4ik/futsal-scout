@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import db
 import import_diagnostics as imports
@@ -101,6 +101,57 @@ class FutsalIntegrationTest(unittest.TestCase):
         self.assertEqual(len(imports.read_matches()), 1)
         self.assertEqual(self.career(43)["goals"], 1)
 
+    def test_first_import_feeds_search_career_and_staff_without_live_search(self):
+        from urllib.parse import urlencode
+        from test_import_diagnostics import calendar, protocol, OK
+
+        with patch.object(server, "get_soup_with_status") as fetch:
+            def fixture(url, **kwargs):
+                if url.endswith("/calendar"):
+                    page = calendar(1)
+                    heading = page.new_tag("h1")
+                    heading.string = "Футзал 2026/27"
+                    page.insert(0, heading)
+                    return page, OK
+                return protocol(scorer=1), OK
+
+            fetch.side_effect = fixture
+            code, initial = self.http("/api/imports")
+            self.assertEqual(code, 200)
+            self.assertEqual(sum(x["loaded"] for x in initial["sources"]), 0)
+            fetch.assert_not_called()
+            code, imported = self.http("/api/imports/recheck", "POST", {
+                "source_id": "ffge", "tournament_id": "41"
+            })
+        self.assertEqual(code, 200, imported)
+        self.assertEqual(imported["changed"], 1)
+        self.assertEqual(len(imports.read_matches()), 1)
+        self.assertEqual(self.career(1)["goals"], 1)
+        url = "/api/staff/dossier?" + urlencode({"team": "А", "source_id": "ffge"})
+        self.assertEqual(self.http(url)[1]["leaders"][0]["name"], "Игрок 1")
+
+        def offline(*args):
+            args[-1].update(ok=False, error="HTTP 502")
+            return []
+        with (patch.object(server, "search_liga_source", side_effect=offline),
+              patch.object(server, "search_ffge_source", side_effect=offline),
+              patch.object(server, "search_ekabyte_source", side_effect=offline)):
+            code, search = self.http("/api/search?" + urlencode({"q": "Игрок 1"}))
+        self.assertEqual(code, 200)
+        player, = search["results"]
+        self.assertEqual(player["accounts"][0]["source_id"], "ffge")
+        self.assertEqual(player["accounts"][0]["player_id"], "1")
+        self.assertFalse(search["source_status"]["ffge"]["ok"])
+        self.assertEqual(search["source_status"]["ffge"]["imported_count"], 1)
+
+    def test_manual_homonym_selection_keeps_source_scoped_ids(self):
+        profiles = [{"source_id": sid, "player_id": "42", "name": "Тестов Иван"}
+                    for sid in ("ffge", "liga5x5")]
+        code, merged = self.http("/api/merge_accounts", "POST", profiles)
+        self.assertEqual(code, 200)
+        self.assertEqual(merged["merged_player"]["merged_accounts_count"], 2)
+        self.assertEqual(self.http("/api/merge_accounts", "POST", [profiles[0]] * 2)[0], 400)
+
     def test_legacy_favorites_and_static_boundary(self):
         fixture = {"name": "Локальный тест", "position": "ALA", "team": "Тест"}
         status, _ = self.http("/api/favorites", "POST", fixture)
@@ -110,6 +161,34 @@ class FutsalIntegrationTest(unittest.TestCase):
             self.assertEqual(asyncio.run(asgi_request(path))[0], 404)
         self.assertEqual(asyncio.run(asgi_request("/static/app.js"))[0], 200)
         self.assertEqual(asyncio.run(asgi_request("/player_career.js"))[0], 200)
+
+
+class ImportHttpTest(unittest.TestCase):
+    url = "https://liga5x5.ru/tournament/12/calendar"
+    canonical = "https://liga5x5.ru/tournament/12/calendar/"
+    success = (object(), {"ok": True, "status_code": 200})
+
+    def test_same_host_redirect_and_single_transient_retry(self):
+        with (patch.object(server, "get_soup_with_status", side_effect=[
+            (None, {"status_code": 301, "location": self.canonical}),
+            (None, {"status_code": 502}), self.success
+        ]) as get, patch.object(server.time, "sleep") as pause):
+            self.assertEqual(server.fetch_import_page(self.url), self.success)
+        self.assertEqual(get.call_args_list, [
+            call(self.url, allow_redirects=False),
+            call(self.canonical, allow_redirects=False),
+            call(self.canonical, allow_redirects=False),
+        ])
+        pause.assert_called_once()
+
+    def test_no_request_to_external_destination_or_retry_on_restriction(self):
+        for status in ({"status_code": 302, "location": "https://example.test"},
+                       {"status_code": 302, "location": "http://liga5x5.ru"},
+                       {"status_code": 429, "blocked": True}):
+            with self.subTest(status=status), patch.object(server, "get_soup_with_status",
+                                                           return_value=(None, status)) as get:
+                self.assertEqual(server.fetch_import_page(self.url), (None, status))
+                get.assert_called_once_with(self.url, allow_redirects=False)
 
 
 if __name__ == "__main__":

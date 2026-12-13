@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from nagradion_public import PublicPageData, catalog_entries, protocol_players
 
@@ -51,31 +51,59 @@ def local_path(source, href):
 
 
 def details(title):
-    # A 12/13 age group does not establish the season; don't substitute the current year.
-    match = re.search(r"(?<!\d)(20\d\d|\d\d)\s*[/–-]\s*(\d\d|20\d\d)(?!\d)", title or "")
+    """Do not mistake youth birth years for a competition season."""
+    title = title or ""
     season = None
-    if match and ("дет" not in title.casefold() and "г.р" not in title.casefold() or len(match[1]) == 4):
+    for match in re.finditer(r"(?<!\d)(20\d\d|\d\d)\s*[/–-]\s*(20\d\d|\d\d)(?!\d)", title):
+        before, after = title[:match.start()], title[match.end():]
+        if re.match(r"\s*(?:г\.?\s*р\.?|год[ао]?\s+рожд)", after, re.I):
+            continue
+        if len(match[1]) == 2 and not re.search(r"сезон\s*$", before, re.I) and (
+                re.search(r"дет|юнош|девоч|мальчик|г\.\s*р", title, re.I)
+                or re.search(r"лига\s+5[хx×]5\s*·?\s*$", before, re.I)):
+            continue
         season = match[0]
-    match = re.search(r"(?<!\d)([4-8])\s*(?:[xх×*]|на)\s*\1(?!\d)", title or "", re.I)
-    game = f"{match[1]}×{match[1]}" if match else None
-    if not game and re.search(r"\bфутзал\w*", title or "", re.I):
+        break
+    match = re.search(r"(?<!\d)(\d{1,2})\s*(?:[xх×*]|на)\s*\1(?!\d)", title, re.I)
+    game = None
+    if match:
+        if 4 <= int(match[1]) <= 8:
+            game = f"{match[1]}×{match[1]}"
+    elif re.search(r"\bфутзал\w*|мини[\s\-–‑]+футбол", title, re.I):
         game = "5×5"
     return {"season": season, "format": game}
 
 
+def _catalog_label(title, sport):
+    # Some children's tournaments only record the game size in the sport field.
+    fmt = details(f"{title} {sport}")["format"]
+    if not fmt:
+        return None
+    return title if details(title)["format"] == fmt else f"{title} · {fmt}"
+
+
 def catalog(source, soup):
     result = {}
+    seen = set()
     if source in NAGRADION:
-        for tid, title, sport, age in catalog_entries(PublicPageData(soup)):
-            if details(title + " " + sport)["format"] or "мини-футбол" in sport.casefold():
-                result[tid] = title
+        for tid, title, sport, _age in catalog_entries(PublicPageData(soup)):
+            seen.add(tid)
+            label = _catalog_label(title, sport)
+            if label:
+                result[tid] = label[:240]
     for tag in soup.select("a[href*='/tournament']"):
         link = local_path(source, tag["href"])
         found = re.fullmatch(r"/tournament/?(\d{1,16})(?:/(?:calendar|tables?|stats))?", link)
-        if not found:
+        if not found or found[1] in seen:
             continue
-        label = tag.get_text(" ", strip=True) or tag.get("title", "")
-        if not label or label.casefold() in ("таблица", "вся таблица", "статистика", "календарь"):
+        heading = tag.select_one(".blk-tarchive__title")
+        label = (heading or tag).get_text(" ", strip=True) or tag.get("title", "")
+        if source in NAGRADION and (row := tag.find_parent("tr")):
+            cells = [cell.get_text(" ", strip=True) for cell in row.find_all("td", recursive=False)]
+            if cells:
+                label = cells[1] if len(cells) > 1 and cells[0].isdigit() else cells[0]
+                label = _catalog_label(label, " ".join(cells))
+        if not label or label.casefold() in ("таблица", "вся таблица", "статистика", "календарь", "расписание"):
             continue
         result.setdefault(found[1], label[:240])
     return result
@@ -94,9 +122,69 @@ def _date(text):
     return None
 
 
-def _nuxt_calendar(soup, tid):
+_MONTHS = {name: number for number, name in enumerate((
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+), start=1)}
+_RU_DATE = re.compile(r"\b(\d{1,2})\s+(" + "|".join(_MONTHS) + r")\b(?:\s+(20\d\d))?", re.I)
+
+
+def _period(soup):
+    tag = soup.select_one(".blk-tournamentheader__info-dates")
+    dates = _RU_DATE.findall(tag.get_text(" ", strip=True).lower()) if tag else []
+    if len(dates) != 2 or not all(item[2] for item in dates):
+        return None
+    try:
+        start, end = (datetime(int(year), _MONTHS[month], int(day)).date() for day, month, year in dates)
+    except ValueError:
+        return None
+    return (start, end) if start <= end else None
+
+
+def _fixture_date(text, period):
+    date = _date(text)
+    if date:
+        return date
+    found = _RU_DATE.search(text.lower())
+    if not found:
+        return None
+    day, month, year = found.groups()
+    # A group header like "4 октября" has no year. Resolve it only if unambiguous.
+    years = [int(year)] if year else (range(period[0].year, period[1].year + 1) if period else [])
+    options = []
+    for number in years:
+        try:
+            value = datetime(number, _MONTHS[month], int(day)).date()
+        except ValueError:
+            continue
+        if year or period[0] <= value <= period[1]:
+            options.append(value.isoformat())
+    return options[0] if len(options) == 1 else None
+
+
+def _round_urls(source, tid, soup):
+    """Use the site's round selector, never an arbitrary URL from markup."""
+    if source in NAGRADION:
+        return []
+    root = league_url(source, tid)
+    urls, current = {}, set()
+    for link in soup.select(".blk-tcalendar__rounds-options a[href]"):
+        href = link["href"]
+        if local_path(source, href) != urlsplit(root).path:
+            continue
+        query = parse_qs(urlsplit(href).query)
+        ids = query.get("round_id", [])
+        if len(ids) != 1 or not re.fullmatch(r"[0-9]{1,16}", ids[0]):
+            continue
+        if link.find_parent(class_="blk-tcalendar__rounds-option--active"):
+            current.add(ids[0])
+        urls[ids[0]] = f"{root}?round_id={ids[0]}&type=dates"
+    return [url for rid, url in urls.items() if rid not in current]
+
+
+def _nuxt_calendar(soup, tid, future):
     data = PublicPageData(soup)
-    found, recognized = {}, False
+    found = {}
     for row in data.records("route", "tournamentId", "score"):
         if str(data.value(row["tournamentId"])) != tid:
             continue
@@ -105,7 +193,8 @@ def _nuxt_calendar(soup, tid):
             continue
         score = data.read(row, "score", dict)
         scores = data.read(score, "scores", list)
-        recognized |= isinstance(data.value(score.get("scores")), list) and not scores
+        if isinstance(data.value(score.get("scores")), list) and not scores:
+            future.add(m[1])
         for ref in scores:
             game = data.value(ref)
             values = data.read(game, "values", dict)
@@ -116,10 +205,13 @@ def _nuxt_calendar(soup, tid):
             def name(side):
                 info = data.read(teams, side, dict) or data.read(row, side, dict)
                 return data.read(info, "name", str) or None
+            tournament = data.read(row, "tournament", dict)
+            attrs = details(data.read(tournament, "name", str))
             found[m[1]] = dict(match_id=m[1], date=_date(data.read(row, "publicDate", str)),
+                               **{k: v for k, v in attrs.items() if v},
                                home_score=home, away_score=away, home_team=name("home"), away_team=name("away"))
             break
-    return found, recognized
+    return found
 
 
 def _scope(tag):
@@ -128,13 +220,27 @@ def _scope(tag):
         class_=re.compile(r"(?:sidebar|side-bar|blk-(?:matches|tournaments)widget)", re.I))
 
 
-def parse_calendar(source, tid, soup):
+def parse_calendar(source, tid, soup, *, meta=None):
     """Return final games, an explicitly empty calendar, or None on schema mismatch."""
-    found, empty = _nuxt_calendar(soup, tid) if source in NAGRADION else ({}, False)
+    tid = field_id(tid)
+    future = set()
+    found = _nuxt_calendar(soup, tid, future) if source in NAGRADION else {}
+    period = _period(soup)
+    heading = soup.select_one(".blk-tournamentheader__title")
+    attrs = details(heading.get_text(" ", strip=True) if heading else "")
+    if period:
+        first, last = period[0].year, period[1].year
+        attrs["season"] = str(first) if first == last else f"{first}/{str(last)[-2:]}"
+    # A league name is not proof of game size. The hall division in Liga 5x5
+    # is the standard event; never override an explicitly advertised format.
+    if (source == "liga5x5" and heading and not attrs["format"]
+            and re.search(r"^зал\b", heading.get_text(strip=True), re.I)
+            and not re.search(r"\d\s*[xх×*]\s*\d", heading.get_text(strip=True), re.I)):
+        attrs["format"] = "5×5"
     pattern = rf"/tournament{tid}/match/(\d{{1,16}})" if source in NAGRADION else r"/match/(\d{1,16})"
     for link in soup.select("a[href*='/match/']"):
         m = re.fullmatch(pattern, local_path(source, link["href"]))
-        if not m or not _scope(link) or m[1] in found:
+        if not m or not _scope(link) or m[1] in found or m[1] in future:
             continue
         row = (link.find_parent("tr") or link.find_parent(attrs={"data-match-id": True})
                or link.find_parent(class_=re.compile(r"(?:__item|__row|^match$|^match-card$|^match-row$)"))
@@ -145,23 +251,35 @@ def parse_calendar(source, tid, soup):
         text = row.get_text(" ", strip=True)
         score_text = ((score_tag.get("data-score") or score_tag.get_text(" ", strip=True))
                       if score_tag else row.get("data-score") or link.get_text(" ", strip=True))
+        if re.search(r"отмен[её]н|перенес[её]н|не состоялся", text, re.I):
+            continue
+        if (re.fullmatch(r"[-–—]\s*[:–-]\s*[-–—]", score_text)
+                or (not score_tag and re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", score_text))
+                or re.search(r"не начался|запланирован", text, re.I)):
+            future.add(m[1])
+            continue
         pair = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", score_text)
         if not pair or (":" in pair[0] and not score_tag and len(pair[2]) == 2 and ":" in text
                         and not re.search(r"\s:|:\s", score_text)):
             # A kickoff time (21:30) is not a result.
             continue
-        if re.search(r"отмен[её]н|перенес[её]н|не состоялся", text, re.I):
-            continue
         teams = list(dict.fromkeys(a.get_text(" ", strip=True) for a in row.select("a[href*='/team/']")))
         if len(teams) < 2:
             teams = [a.get_text(" ", strip=True) for a in row.select("[class*='team-name'],[class*='team__name']")]
         when = row.find("time")
+        group = row.find_parent(class_="blk-tcalendar__unit")
+        header = group.select_one(".blk-tcalendar__head-text") if group else None
+        date_text = when.get("datetime") if when and when.get("datetime") else (
+            header.get_text(" ", strip=True) if header else text)
         found[m[1]] = {
+            **{k: v for k, v in attrs.items() if v},
             "match_id": m[1], "home_score": int(pair[1]), "away_score": int(pair[2]),
             "home_team": teams[0] if len(teams) == 2 else None, "away_team": teams[1] if len(teams) == 2 else None,
-            "date": _date(when.get("datetime") if when and when.get("datetime") else text),
+            "date": _fixture_date(date_text, period),
         }
-    if found or empty or re.search(r"(?:нет заверш[её]нных матчей|матчей пока нет|матчи не найдены)",
+    if meta is not None:
+        meta.update(future=len(future - found.keys()), round_urls=_round_urls(source, tid, soup))
+    if found or future or re.search(r"(?:нет заверш[её]нных матчей|матчей пока нет|матчи не найдены)",
                                    soup.get_text(" ", strip=True), re.I):
         return list(found.values())
     return None
@@ -188,6 +306,8 @@ def _nuxt_protocol(soup):
             row.update(dict.fromkeys(STATS))
         if not row.get("assists_known") and not row.get("assists"):
             row["assists"] = None
+        if row.get("goals") or row.get("assists"):
+            row["played"] = True
     return result
 
 
@@ -261,6 +381,10 @@ def _join_protocol(source, soup):
         if not row or len(row.select("a[href*='/player/']")) != 1:
             continue
         team = link.find_parent(attrs={"data-team": True})
+        unit = link.find_parent(class_="protocol__unit")
+        team_link = unit.select_one(".protocol__team") if unit else None
+        name_tag = link.select_one(".protocol__name") or link
+        team_name = team_link.get_text(" ", strip=True) if team_link else (team.get("data-team") if team else None)
         totals = {}
         for event in row.select("[title], [data-event], [class*='event-'], [alt]"):
             desc = " ".join((event.get("title", ""), event.get("data-event", ""), event.get("alt", ""),
@@ -271,9 +395,16 @@ def _join_protocol(source, soup):
                                         ("red_cards", r"красная|red-card")) if re.search(rx, desc)), None)
             if key:
                 n = re.search(r"[xх×]\s*(\d+)", event.get_text(" ", strip=True), re.I)
+                # JoinSport renders the multiplier as a sibling, not inside the icon.
+                sibling = event.find_next_sibling()
+                if not n and sibling and "protocol__event-number" in sibling.get("class", []):
+                    n = re.fullmatch(r"[xх×]\s*(\d+)", sibling.get_text(" ", strip=True), re.I)
                 totals[key] = totals.get(key, 0) + (int(n[1]) if n else 1)
-        rows[m[1]] = dict(player_id=m[1], name=link.get_text(" ", strip=True),
-                          team=team.get("data-team") if team else None, in_protocol=True, **totals)
+        # A whole roster may appear under "Стартовые составы"; only an actual
+        # goal or assist demonstrates participation, not a shirt number or card.
+        played = True if totals.get("goals") or totals.get("assists") else None
+        rows[m[1]] = dict(player_id=m[1], name=name_tag.get_text(" ", strip=True),
+                          team=team_name, in_protocol=True, played=played, **totals)
     return list(rows.values())
 
 
@@ -292,3 +423,68 @@ def parse_protocol(source, soup):
                  r"протокол (?:не заполнен|отсутствует)|игроки на матч не заявлены", text, re.I):
         return {"unpublished": True}
     return None
+
+
+def supplemental_events_url(source, tid, mid, soup, data):
+    """Request the official timeline only when the roster omits a scored goal."""
+    if source in NAGRADION or not data.get("players"):
+        return None
+    score = [digits(data.get(key)) for key in ("home_score", "away_score")]
+    if None in score or sum(digits(row.get("goals")) or 0 for row in data["players"]) >= sum(score):
+        return None
+    root = league_url(source, tid, mid)
+    expected = root.partition("?")[0] + "?active=events"
+    for tab in soup.select('a[href*="active=events"]'):
+        if _scope(tab) and urljoin(root, tab["href"]) == expected:
+            return expected
+    return None
+
+
+def merge_events(source, data, events_soup):
+    """Add public, ID-backed scorers only if the timeline reconciles both sides."""
+    if source in NAGRADION:
+        return None
+    header = events_soup.select_one(".blk-matchheader__score-list[href]")
+    if header and local_path(source, header["href"]) != f"/match/{data.get('match_id')}":
+        return None
+    teams = (data.get("home_team"), data.get("away_team"))
+    scores = [digits(data.get(key)) for key in ("home_score", "away_score")]
+    if not all(teams) or None in scores:
+        return None
+    totals = [0, 0]
+    scorers = {}
+    for item in events_soup.select(".timeline__item"):
+        events = item.select(".timeline__event")
+        if len(events) != 2 or not _scope(item):
+            continue
+        for side, event in enumerate(events):
+            if not event.select_one('.timeline__icon[title="Гол"]'):
+                continue  # No attribution for own goals, cards, disallowed goals, etc.
+            link = event.select_one(".timeline__name[href]")
+            pid = re.fullmatch(r"/player/([0-9]{1,16})", local_path(source, link["href"])) if link else None
+            if not pid or not link.get_text(" ", strip=True):
+                return None
+            player = scorers.setdefault(pid[1], {
+                "player_id": pid[1], "name": link.get_text(" ", strip=True), "team": teams[side],
+                "in_protocol": False, "played": True, "goals": 0,
+            })
+            if player["team"] != teams[side]:
+                return None
+            player["goals"] += 1
+            totals[side] += 1
+    if totals != scores or not scorers:
+        return None
+
+    players = []
+    for row in data["players"]:
+        scorer = scorers.pop(str(row["player_id"]), None)
+        if not scorer:
+            if row.get("goals"):
+                return None  # Conflicting official attribution, not a missing event.
+            players.append(row)
+            continue
+        if ((row.get("team") and row["team"] != scorer["team"])
+                or (row.get("goals") or 0) > scorer["goals"]):
+            return None
+        players.append({**row, "goals": scorer["goals"], "played": True})
+    return {**data, "players": [*players, *scorers.values()]}

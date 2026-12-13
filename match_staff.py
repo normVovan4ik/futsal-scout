@@ -4,6 +4,8 @@ import re
 
 from fastapi import HTTPException, Query
 
+from career_sources import format_label, import_warnings
+
 
 def _label(value):
     return " ".join(str(value or "").split())
@@ -15,8 +17,7 @@ def _key(value):
 
 
 def _five(match):
-    value = _key(match.get("format")).replace(" ", "")
-    return value in {"5", "5х5", "5x5", "5×5", "5v5"}
+    return format_label(match.get("format")) == "5×5"
 
 
 def _date(value):
@@ -202,10 +203,11 @@ def build_dossier(matches, team, *, source_id=None, since=None, until=None):
     }
 
 
-def register(app, *, read_matches, sources):
+def register(app, *, read_matches, sources, read_diagnostics=None):
     @app.get("/api/staff/teams")
     def staff_teams():
-        return {"teams": available_opponents(read_matches(), sources)}
+        return {"teams": available_opponents(read_matches(), sources),
+                "import_warnings": import_warnings(read_diagnostics)}
 
     @app.get("/api/staff/dossier")
     def staff_dossier(team: str = Query(..., min_length=1, max_length=180),
@@ -214,6 +216,8 @@ def register(app, *, read_matches, sources):
         if source_id and source_id not in sources:
             raise HTTPException(400, "Неизвестная лига")
         try:
-            return build_dossier(read_matches(), team, source_id=source_id, since=since, until=until)
+            data = build_dossier(read_matches(), team, source_id=source_id, since=since, until=until)
+            data["import_warnings"] = import_warnings(read_diagnostics, {source_id} if source_id else None)
+            return data
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc

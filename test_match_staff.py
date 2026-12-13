@@ -73,6 +73,26 @@ class MatchStaffTests(unittest.TestCase):
         self.assertIsNone(data["totals"]["goals_for"])
         self.assertEqual(data["leaders"][0]["name"], "Первый")
 
+    def test_partial_import_does_not_look_like_an_empty_database(self):
+        current = []
+        status = {"source_id": "ffge", "name": "ФФГЕ", "loaded": 0}
+        app = FastAPI()
+        register(app, read_matches=lambda: current, sources={"ffge": {}, "ekabyte": {}},
+                 read_diagnostics=lambda: {"sources": [status]})
+        routes = {r.path: r.endpoint for r in app.routes}
+        teams = routes["/api/staff/teams"]
+        self.assertEqual(teams(), {"teams": [], "import_warnings": []})
+        status["tournaments"] = [{"status": "partial", "detail": "Вторая вкладка не загрузилась",
+                                  "checked_at": 8, "matches": [{"status": "request_error", "detail": "HTTP 502",
+                                                                 "checked_at": 7}]}]
+        self.assertIn("вкладка", teams()["import_warnings"][0]["reason"])
+        current.append(fixture())
+        self.assertEqual(len(teams()["teams"]), 2)
+        dossier = routes["/api/staff/dossier"]
+        self.assertEqual(dossier("Рубин", "ffge")["coverage"]["matches"], 1)
+        self.assertEqual(dossier("Рубин", "ffge")["import_warnings"][0]["errors"], 2)
+        self.assertEqual(dossier("Рубин", "ekabyte")["import_warnings"], [])
+
     def test_dossier_reads_corrections_on_every_request(self):
         current = [fixture()]
         app = FastAPI()

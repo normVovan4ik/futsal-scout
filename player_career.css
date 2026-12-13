@@ -36,6 +36,11 @@
 .cr-summary, .cr-club, .cr-empty { padding: clamp(12px, 2.5vw, 22px); border-radius: 20px; border: 1px solid var(--cr-border); background: #0d1629; }
 .cr-summary { background: linear-gradient(100deg, #171d26, #0c172b 55%); border-color: #404040; }
 .cr-empty { color: var(--cr-muted); }
+.cr-notice {
+  display: grid; gap: 6px; border-left: 3px solid var(--cr-gold); border-radius: 0 12px 12px 0;
+  padding: 14px 16px; background: #251f19; color: #ffe2a7; font-size: 13px; line-height: 1.6;
+}
+.cr-notice button { justify-self: start; margin-top: 4px; }
 #career-root .cr-summary-title { margin-bottom: 12px; font-size: 14px; font-weight: 750; }
 .cr-context { display: grid; gap: 5px; margin-top: 14px; padding: 10px 14px; border-left: 3px solid #397a97; background: #111f33; border-radius: 0 10px 10px 0; }
 .cr-context-values { color: #d9e7ff; font-size: 13px; font-weight: 600; }

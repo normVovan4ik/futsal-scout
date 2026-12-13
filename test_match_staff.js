@@ -115,3 +115,39 @@ test("untrusted protocol data is escaped and unsafe links are dropped", () => {
   assert.doesNotMatch(html, /<img|javascript:/);
   assert.match(html, /&lt;img/);
 });
+
+test("a changed coverage flag invalidates an already cached series", () => {
+  const compare = comparator(), a = lineup(), copy = new Map(pool);
+  compare("A", a, copy, neutral, ratings, 67, 500);
+  copy.set(a.ids[0], { ...copy.get(a.ids[0]), matches_known: false });
+  assert.throws(() => compare("A", a, copy, neutral, ratings, 67, 500), /нет числа/);
+});
+
+test("confirmed accounts cannot play twice via different favorite IDs, including substitutions", () => {
+  const a = lineup(), copy = new Map(pool);
+  const account = { source_id: "ffge", player_id: 42 };
+  copy.set(a.ids[1], { ...copy.get(a.ids[1]), sources_data: { accounts: [account] } });
+  const duplicate = { ...players[5], accounts: [{ source_id: "ffge", account_id: "042" }] };
+  copy.set(keyOf(duplicate), duplicate);
+  a.subs.push({ minute: 12, slot: 2, incoming: keyOf(duplicate) });
+  assert.throws(() => plan(a, copy), /два места/);
+  a.subs = [];
+  a.ids[3] = keyOf(duplicate);
+  assert.throws(() => plan(a, copy), /два места/);
+  duplicate.accounts[0].source_id = "ekabyte";
+  assert.doesNotThrow(() => plan(a, copy));
+});
+
+test("changing B only keeps A intact with a real dossier and repeated seed", () => {
+  const comp = comparator();
+  const strength = opponentStrength({ coverage: { scored: 2 }, totals: { goals_for: 3, goals_against: 1 } }, null, ratings);
+  const a = lineup(), b = lineup("deep");
+  const play = (key, side) => comp(key, side, pool, strength, ratings, 67, 500);
+  const baseA = play("A", a), baseB = play("B", b);
+  assert.deepEqual(baseB, play("B", b));
+  b.ids[4] = keyOf(players[5]);
+  const newB = play("B", b);
+  assert.strictEqual(baseA, play("A", a));
+  assert.notEqual(baseB.scored, newB.scored);
+  assert.deepEqual(baseA.samples.map(r => r.gameSeed), newB.samples.map(r => r.gameSeed));
+});

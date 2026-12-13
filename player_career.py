@@ -10,10 +10,10 @@ from urllib.parse import urljoin, urlsplit
 
 from fastapi import HTTPException
 
+from career_sources import format_label, import_warnings, season_label
+
 
 METRICS = ("matches", "protocol_matches", "goals", "assists", "yellow_cards", "red_cards", "mvp_count")
-FORMAT_RE = re.compile(r"(?<!\d)([5-8])\s*(?:[×xх]|на)\s*\1(?!\d)", re.I)
-SEASON_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?:[/–-](?:20)?\d{2})?(?!\d)")
 
 
 def _text(value):
@@ -70,12 +70,7 @@ def _accepted(accounts, sources):
 
 def _format(value):
     text = _text(value)
-    match = FORMAT_RE.search(text)
-    if match:
-        return f"{match[1]}×{match[1]}"
-    if text in {"5", "6", "7", "8"}:
-        return f"{text}×{text}"
-    return text or None
+    return format_label(text) or text or None
 
 
 def _number(row, key):
@@ -92,17 +87,8 @@ def _number(row, key):
 def _item(data, player, person, account, config, detail):
     source_id, player_id = person
     tournament = _text(data.get("tournament_name") or data.get("division"))
-    season = _text(data.get("season"))
-    if not season:
-        year = SEASON_RE.search(tournament)
-        season = year[0] if year else None
-    fmt = _format(data.get("format"))
-    if not fmt:
-        found = FORMAT_RE.search(tournament)
-        if found:
-            fmt = _format(found[0])
-        elif source_id == "liga5x5" or re.search(r"\bфутзал\b", tournament, re.I):
-            fmt = "5×5"
+    season = season_label(_text(data.get("season")), tournament)
+    fmt = _format(data.get("format")) or format_label(None, tournament)
     values = {key: _number(player, key) for key in METRICS}
     if detail == "match":
         for field, flag in (("matches", "played"), ("protocol_matches", "in_protocol")):
@@ -130,7 +116,8 @@ def _same_scope(row, narrower):
     if row["team"] and narrower["team"] and row["team"].casefold() != narrower["team"].casefold():
         return False
     if row["detail"] == "club":
-        return True
+        # An annual club summary must not suppress another season's evidence.
+        return not row["season"] or not narrower["season"] or row["season"] == narrower["season"]
     if row["tournament_id"] and narrower["tournament_id"]:
         return row["tournament_id"] == narrower["tournament_id"]
     return (row["tournament_name"] == narrower["tournament_name"]
@@ -147,6 +134,9 @@ def _evidence(accounts, matches, summaries, sources):
             continue
         for player in match.get("players") or ():
             person = _identity(player, src, sources[src])
+            member = _text(player.get("public_profile_id"))
+            if member.isdecimal() and (src, member) in accounts:
+                person = (src, member)
             if person not in accounts:
                 continue
             item = _item(match, player, person, accounts[person], sources[src], "match")
@@ -155,7 +145,7 @@ def _evidence(accounts, matches, summaries, sources):
                         home_team=_text(match.get("home_team")), away_team=_text(match.get("away_team")),
                         home_score=_number(match, "home_score"), away_score=_number(match, "away_score"),
                         updated_at=match.get("updated_at") or match.get("last_success") or match.get("fetched_at"),
-                        stale=bool(match.get("stale")))
+                        stale=bool(match.get("stale")), import_status=match.get("import_status"))
             scoped[person].append(item)
 
     # Store summaries only for the exact account; never join another namesake.
@@ -257,7 +247,9 @@ def _stats(rows):
         relevant = [r["values"][key] for r in rows if key not in r["excluded"]]
         values = [v for v in relevant if v is not None]
         totals[key] = sum(values) if values else None
-        if values and len(values) < len(relevant):
+        if values and (len(values) < len(relevant) or any(
+                r["detail"] != "match" and key in r["excluded"] and r["values"][key] is not None
+                for r in rows)):
             partial.append(key)
     return {"totals": totals, "partial": partial}
 
@@ -293,7 +285,7 @@ def build_career(accounts, matches, summaries, *, sources, season=None, source_i
             "duplicates": duplicates, "account_count": len(accepted)}
 
 
-def register(app, *, read_matches, read_summaries, sources):
+def register(app, *, read_matches, read_summaries, sources, read_diagnostics=None, refresh_profiles=None):
     @app.post("/api/career")
     def career(payload: dict):
         submitted = payload.get("accounts")
@@ -302,8 +294,17 @@ def register(app, *, read_matches, read_summaries, sources):
         accounts = list(_accepted(submitted, sources).values())
         if not accounts:
             raise HTTPException(400, "В карточке нет подтверждённого аккаунта лиги")
+        profile_status = (refresh_profiles(accounts)
+                          if refresh_profiles and payload.get("refresh_profile") is True else None)
         # Read through on every request, including an unfiltered refresh. A
         # changed goalscorer therefore updates both careers, without rescans.
-        return build_career(accounts, read_matches(), read_summaries(accounts), sources=sources,
-                            source_id=payload.get("source_id"), season=payload.get("season"),
-                            game_format=payload.get("format"))
+        result = build_career(accounts, read_matches(), read_summaries(accounts), sources=sources,
+                              source_id=payload.get("source_id"), season=payload.get("season"),
+                              game_format=payload.get("format"))
+        wanted = {account["source_id"] for account in accounts}
+        if payload.get("source_id"):
+            wanted.intersection_update([_text(payload["source_id"])])
+        result["import_warnings"] = import_warnings(read_diagnostics, wanted)
+        if profile_status is not None:
+            result["profile_status"] = profile_status
+        return result

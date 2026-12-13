@@ -44,6 +44,10 @@
 #imports-root .ids-grow { flex: 1 1 290px; min-width: 0; }
 #imports-root .ids-grow select { display: block; width: 100%; margin-top: 4px; text-overflow: ellipsis; }
 #imports-root label { color: var(--ids-dim); font-size: 13px; }
+#imports-root .ids-help, #imports-root .ids-catalog {
+  font-size: 12px; line-height: 1.55; color: var(--ids-dim); margin-top: 8px; overflow-wrap: anywhere;
+}
+#imports-root .ids-feedback { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #imports-root .ids-manual { margin: 14px 0; font-size: 13px; color: var(--ids-dim); }
 #imports-root .ids-manual form { justify-content: flex-start; margin-top: 10px; }
 #imports-root .ids-manual input { width: 130px; }

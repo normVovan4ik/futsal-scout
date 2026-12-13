@@ -7,9 +7,28 @@
   const keyOf = p => !p ? "" : p.id != null ? `fav:${p.id}` :
     p.player_id != null && p.source_id ? `${p.source_id}:${p.player_id}` :
       JSON.stringify([p.name, p.team || "", p.position || p.pos || ""]);
+  // A manually merged favorite and a single-source favorite may have
+  // different row IDs but still represent the same confirmed player.
+  function identities(p) {
+    const accounts = p.accounts || p.sources_data?.accounts || [p];
+    if (!Array.isArray(accounts)) return [];
+    return [...new Set(accounts.filter(a => a?.source_id && a.confirmed !== false && a.verified !== false &&
+      (a.account_id || a.player_id)).map(a => a.source_id + ":" + String(a.account_id || a.player_id).replace(/^0+/, "")))];
+  }
+
+  function validateFive(ids, pool) {
+    const seen = new Set();
+    for (const id of ids) {
+      for (const account of identities(pool.get(id))) {
+        if (seen.has(account)) throw Error("Один подтверждённый аккаунт не может занимать два места.");
+        seen.add(account);
+      }
+    }
+  }
+
   const describe = p => ({
-    id: keyOf(p), name: p.name, position: p.position || p.pos,
-    matches: p.matches ?? p.total_matches, goals: p.goals ?? p.total_goals,
+    id: keyOf(p), identities: identities(p), name: p.name, position: p.position || p.pos,
+    matches: p.matches ?? p.total_matches, matches_known: p.matches_known, goals: p.goals ?? p.total_goals,
     assists: p.assists ?? p.total_assists, yellow_cards: p.yellow_cards ?? p.yc,
     red_cards: p.red_cards ?? p.rc, mvp_count: p.mvp_count ?? p.mvp
   });
@@ -32,6 +51,7 @@
     if (new Set(ids).size !== 5) throw Error("Один игрок не может занимать два места.");
     if (variant.roles.length !== 5 || variant.roles.some(r => !ROLES[r]) ||
       variant.roles.filter(r => r === "GK").length !== 1) throw Error("Нужен ровно один вратарь.");
+    validateFive(ids, pool);
     const initial = ids.map(id => pool.get(id));
     const subs = [];
     const minutes = new Set();
@@ -44,6 +64,7 @@
       if (!pool.has(sub.incoming) || ids.includes(sub.incoming)) throw Error(`На ${sub.minute}-й минуте нужен игрок со скамейки.`);
       subs.push({ ...sub, outgoing: ids[sub.slot], role: variant.roles[sub.slot] });
       ids[sub.slot] = sub.incoming;
+      validateFive(ids, pool);
     }
     return { initial, subs };
   }
@@ -267,7 +288,10 @@
   async function api(path) {
     const base = typeof API_BASE === "string" ? API_BASE : "/api";
     const res = await fetch(base + path, { cache: "no-store" });
-    if (!res.ok) throw Error(`Ошибка ${res.status}`);
+    if (!res.ok) {
+      const info = await res.json().catch(() => null);
+      throw Error(typeof info?.detail === "string" ? info.detail : "Ошибка " + res.status);
+    }
     return res.json();
   }
 
@@ -354,7 +378,7 @@
   function refreshSquads(s) {
     $("roster").textContent = s.example ? "Показан учебный состав из каталога, не твоя пятёрка." :
       `Кандидаты из пятёрки и избранного: ${s.pool.size}. ${s.pool.size < 5 ? "Заполни пятёрку или открой пример." : "Пустые места дополнены из избранного."}`;
-    $("example").hidden = !s.example && (s.pool.size >= 5 || Object.keys(s.teams).length < 2);
+    $("example").hidden = !s.example && Object.keys(s.teams).length < 2;
     $("example").textContent = s.example ? "Вернуть моих игроков" : "Попробовать на примере";
     $("lineup").hidden = s.example;
     for (const key of ["A", "B"]) renderCard(s, key);
@@ -362,11 +386,12 @@
     notice("");
   }
 
-  function comparisonHTML(a, b) {
+  function comparisonHTML(a, b, example) {
     const diff = a.points - b.points;
     const headline = Math.abs(diff) < 0.005 ? "По средним очкам варианты равны" :
       `Вариант ${diff > 0 ? "A" : "B"}: +${number(Math.abs(diff))} очка за игру`;
-    return `<h4>${headline}</h4>
+    return `<p class="ms-eyebrow">${example ? "Симуляция · учебный состав" : "Симуляция · моя пятёрка"}</p>
+      <h4>${headline}</h4>
       <div class="ms-columns">${[a, b].map((r, i) =>
         `<div class="ms-score"><div class="ms-title"><b>Вариант ${i ? "B" : "A"}</b>
           <strong>${number(r.wins / r.count * 100)}% побед</strong></div>
@@ -394,7 +419,7 @@
           throw Error(`${key}: ${err.message}`);
         }
       });
-      $("results").innerHTML = comparisonHTML(...ab);
+      $("results").innerHTML = comparisonHTML(...ab, s.example);
       notice("");
       s.autorun = true;
     } catch (err) {
@@ -412,6 +437,18 @@
     });
     $("opponent").innerHTML = groups.join("");
     s.selected = $("opponent").value;
+  }
+
+  function showImportState(s, warnings) {
+    const text = [];
+    if (s.unavailable) text.push("Не удалось прочитать локальные протоколы. Доступен только учебный каталог.");
+    else if (!s.hasClubs) text.push("В базе пока нет команд из протоколов 5×5. Составы из каталога — примеры.");
+    for (const warning of warnings || []) {
+      text.push(warning.source_name + " · " + warning.reason + ".");
+    }
+    $("offline").textContent = text.join(" ");
+    $("imports").hidden = !text.length;
+    $("imports").dataset.source = warnings?.[0]?.source_id || "";
   }
 
   async function getDossier(s) {
@@ -433,6 +470,7 @@
       if (until) query.set("until", until);
       const data = item.catalogue ? null : await api(`/staff/dossier?${query}`);
       if (state !== s || stamp !== s.request) return;
+      showImportState(s, data?.import_warnings || s.warnings);
       const opponent = opponentStrength(data, item.preset, s.ratings);
       $("dossier").innerHTML = dossierHTML(data);
       $("basis").textContent = `${item.team}. ${opponent.label}`;
@@ -454,15 +492,27 @@
     s.request++;
     s.busy = true;
     $("run").disabled = true;
+    $("results").replaceChildren();
+    $("basis").textContent = "";
+    $("opponent").disabled = true;
+    $("dossier").textContent = "Загружаем команды…";
     let clubs = [];
     try {
-      clubs = (await api("/staff/teams")).teams;
+      const data = await api("/staff/teams");
       if (state !== s || revision !== s.revision) return;
-      $("offline").textContent = clubs.length ? "" : "Пока нет соперников из протоколов 5×5. Доступен учебный каталог.";
+      clubs = data.teams;
+      s.unavailable = false;
+      s.warnings = data.import_warnings || [];
     } catch {
       if (state !== s || revision !== s.revision) return;
-      $("offline").textContent = "Импорт недоступен. Ниже только модели из каталога.";
+      s.unavailable = true;
+      s.warnings = [];
     }
+    // Do not stay on an automatically chosen demo after the first real import.
+    if (!s.hasClubs && clubs.length && !s.chosen) s.selected = "";
+    s.hasClubs = clubs.length > 0;
+    showImportState(s, s.warnings);
+    $("opponent").disabled = false;
     s.opponents = [...clubs, ...Object.values(s.teams).map(preset => ({
       team: preset.name, source_name: "каталог", catalogue: true, preset
     }))];
@@ -475,6 +525,8 @@
       const section = node.closest("[data-squad]");
       if (!section) {
         if (["ms-opponent", "ms-since", "ms-until"].includes(node.id)) {
+          if ($("opponent").disabled) return;
+          if (node.id === "ms-opponent") s.chosen = true;
           s.selected = $("opponent").value;
           getDossier(s);
         } else if (s.autorun) compare(s);
@@ -512,6 +564,7 @@
       const item = s.opponents.find(t => opponentsKey(t) === s.selected);
       const command = target.dataset.act;
       notice("");
+      if (command === "imports") return window.FutsalImports.goTo(target.dataset.source);
       if (command === "run") return compare(s);
       if (command === "reload") return reload(s);
       if (command === "lineup" || command === "example") {
@@ -545,15 +598,19 @@
     const s = state = {
       request: 0, revision: 0, busy: true, selected: old?.selected || "",
       lineup: lineup || [], formation: formation || "1-2-1", formations, teams: teams || {},
-      ratings, opponents: [], opponent: null, own: [], squads: {}, pool: new Map()
+      ratings, opponents: [], opponent: null, own: [], squads: {}, pool: new Map(),
+      chosen: !!old?.chosen, hasClubs: !!old?.hasClubs, ready: false
     };
+    // Old handlers must not act on a newly mounted pane while favorites load.
+    host().onchange = host().onclick = null;
     host().innerHTML = `
       <section class="ms-pane">
         <div class="ms-title"><div><p class="ms-eyebrow">01 · Данные протоколов</p><h2>Досье соперника</h2></div>
           <button class="ms-link" type="button" data-act="reload">Обновить досье</button></div>
         <div class="ms-filters"><label>Соперник · 5×5<select id="ms-opponent"></select></label>
           <label>С даты<input id="ms-since" type="date"></label><label>По дату<input id="ms-until" type="date"></label></div>
-        <p id="ms-offline" class="ms-notes"></p>
+        <p id="ms-offline" class="ms-notes" role="status"></p>
+        <button type="button" hidden class="ms-link" id="ms-imports" data-act="imports">Открыть импорт турниров</button>
         <div id="ms-dossier" aria-live="polite">Загружаем команды…</div>
       </section>
       <div class="ms-title ms-heading"><div><p class="ms-eyebrow">02 · Предматчевый штаб</p><h2>Две пятёрки</h2></div>
@@ -593,13 +650,14 @@
     setupSquads(s, !!old?.example, old);
     refreshSquads(s);
     wire(s);
+    s.ready = true;
     await reload(s);
   }
 
   if (typeof module === "object" && module.exports) {
     module.exports = { plan, series, comparator, probabilities, opponentStrength, drawPoster, dossierHTML, keyOf };
   } else {
-    window.FutsalStaff = { open, refresh() { if (state && host()?.isConnected) return reload(state); } };
+    window.FutsalStaff = { open, refresh() { if (state?.ready && host()?.getClientRects().length) return reload(state); } };
     window.addEventListener("futsal:imports-updated", window.FutsalStaff.refresh);
   }
 })(typeof window === "undefined" ? null : window);

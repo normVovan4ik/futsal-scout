@@ -79,9 +79,12 @@
       row.detail === "match" && row.tournament_name, row.format].filter(Boolean);
     main.append(el("span", "sub", context.join(" · ")), el("strong", "event-title", matchLabel(row)));
     if (row.stale) {
-      const time = typeof row.updated_at === "number" ? new Date(row.updated_at * 1000) : null;
+      const time = typeof row.updated_at === "number" ? new Date(row.updated_at * 1000)
+        : row.updated_at ? new Date(row.updated_at) : null;
       const when = time && !Number.isNaN(time.getTime()) ? " от " + time.toLocaleDateString("ru-RU") : "";
-      main.append(el("span", "sub", "Обновление не удалось · последняя успешная загрузка" + when));
+      const reason = { request_error: "Сбой запроса", unpublished: "Нет публикации",
+        parse_error: "Формат изменился" }[row.import_status] || "Обновление не удалось";
+      main.append(el("span", "sub", reason + " · последняя успешная загрузка" + when));
     }
     const links = el("div", "links");
     for (const ref of row.references) {
@@ -211,12 +214,31 @@
       button("Сбросить", "text-btn", () => { view.filters = {}; refresh(); })
     );
     results.replaceChildren();
-    if (!data.items.length) {
-      const active = Object.values(view.filters).some(Boolean);
-      results.append(el("p", "empty", active ? "По этим фильтрам записей нет. Измените отбор."
-        : "У этого игрока пока нет загруженных протоколов или сводок. Проверьте состояние импорта."));
-      return;
+    const warnings = data.import_warnings || [];
+    const hasMatches = data.items.some(row => row.detail === "match");
+    const active = Object.values(view.filters).some(Boolean);
+    if (warnings.length || !hasMatches) {
+      const info = el("aside", "notice");
+      info.setAttribute("role", "status");
+      if (warnings.length) {
+        info.append(el("strong", "", "Импорт лиги неполный. Показаны только сохранённые данные."));
+        for (const warning of warnings) {
+          info.append(el("p", "", warning.source_name + " · " + warning.reason));
+        }
+      }
+      if (!data.items.length) {
+        info.append(el("p", "", active ? "По этим фильтрам записей нет. Измените отбор."
+          : "У этого игрока пока нет загруженных протоколов или сводок."));
+      } else if (!hasMatches) {
+        info.append(el("p", "", "Доступны сводки, но нет протоколов по выбранным условиям."));
+      }
+      if (!active || warnings.length) {
+        const sid = view.filters.source_id || warnings[0]?.source_id || view.accounts[0].source_id;
+        info.append(button("Открыть импорт турниров", "text-btn", () => window.FutsalImports.goTo(sid)));
+      }
+      results.append(info);
     }
+    if (!data.items.length) return;
     const totals = el("section", "summary");
     const area = evidence("cr-total");
     totals.append(el("h3", "summary-title", "По доступным протоколам и сводкам"), metricButtons(data, data.items, area));
@@ -224,13 +246,13 @@
       "Попадание в протокол не означает, что игрок вышел на площадку."];
     if (data.duplicates) notes.push("Повторных записей исключено: " + data.duplicates + ".");
     if (data.partial.length || data.groups.some(g => g.partial.length)) {
-      notes.push("* Итог только по записям, где показатель известен.");
+      notes.push("* Итог только по известным записям. Пересекающиеся официальные сводки показаны отдельно.");
     }
     totals.append(el("p", "note", notes.join(" ")), area);
     results.append(totals, el("h2", "timeline-title", "Сезоны и клубы"), timeline(data));
   }
 
-  async function refresh(restoreFocus) {
+  async function refresh(restoreFocus, refreshProfile = false) {
     if (!view?.accounts.length) return;
     const current = view;
     request?.abort();
@@ -242,18 +264,31 @@
       const base = typeof API_BASE === "string" ? API_BASE : "/api";
       const response = await fetch(base + "/career", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: abort.signal,
-        body: JSON.stringify({ accounts: current.accounts, ...current.filters })
+        body: JSON.stringify({ accounts: current.accounts, ...current.filters, refresh_profile: refreshProfile })
       });
       const data = await response.json();
       if (abort.signal.aborted || current !== view) return;
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось загрузить карьеру");
       render(data);
-      current.status.textContent = "Аккаунтов: " + data.account_count;
+      if (data.profile_status) {
+        current.profileStatus = data.profile_status;
+      }
+      const issues = [...new Set((current.profileStatus || []).filter(x => x.status !== "ok").map(x => {
+        const label = { pending: "ещё загружается", stale: "показана сохранённая сводка",
+          unavailable: "сводка не получена", not_checked: "не запрошена в этой партии" }[x.status];
+        return label ? x.source_name + " — " + label : "";
+      }).filter(Boolean))];
+      current.status.textContent = "Аккаунтов: " + data.account_count + (issues.length ? " · " + issues.join("; ") : "");
+      if (data.profile_status?.some(x => x.status === "pending") && !current.profilePoll) {
+        current.profilePoll = setTimeout(() => {
+          if (current === view && current.mount.getClientRects().length) refresh(undefined, true);
+        }, 9000);
+      }
       if (restoreFocus) document.getElementById("career-" + restoreFocus)?.focus({ preventScroll: true });
     } catch (error) {
       if (abort.signal.aborted || current !== view) return;
       current.status.textContent = "";
-      current.results.replaceChildren(el("p", "empty", "Нет данных. " + error.message),
+      current.results.replaceChildren(el("p", "empty", "Не удалось прочитать карьеру. " + error.message),
         button("Повторить", "text-btn", () => refresh()));
     } finally {
       if (request === abort) current.results.removeAttribute("aria-busy");
@@ -275,7 +310,7 @@
     identity.append(el("p", "eyebrow", "Карьера игрока"), el("h2", "title", player?.full_name || player?.name || "Игрок"));
     const accounts = accountsFrom(player);
     heading.append(identity);
-    if (accounts.length) heading.append(button("Обновить", "text-btn", () => refresh()));
+    if (accounts.length) heading.append(button("Обновить из лиг", "text-btn", () => refresh(undefined, true)));
     const filters = el("div", "filters");
     const results = el("div", "results");
     shell.append(bar, heading, filters, results);
@@ -286,7 +321,7 @@
       results.append(el("p", "empty", "Нет подтверждённых аккаунтов. Выберите игрока в поиске лиг. Тёзок нужно сверить вручную."));
       return;
     }
-    await refresh();
+    await refresh(undefined, true);
   }
 
   window.FutsalCareer = { open, refresh };

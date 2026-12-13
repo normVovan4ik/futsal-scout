@@ -2,9 +2,11 @@
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from fastapi import FastAPI, HTTPException
 
+from career_sources import read_career_summaries
 from player_career import METRICS, build_career, register
 
 
@@ -159,12 +161,69 @@ class CareerTest(unittest.TestCase):
         sanitized = project([{**self.games[0], "protocol_url": "javascript:alert(1)"}])
         self.assertEqual(sanitized["items"][0]["source_url"], "https://ffge.nagradion.ru/player/44")
 
+    def test_youth_category_is_not_a_season_and_league_brand_is_not_a_format(self):
+        youth = summary(tournament_name="Юноши 2012/13 г.р. · 6*6", season=None, format=None)
+        event, = project(summaries=[youth])["items"]
+        self.assertIsNone(event["season"])
+        self.assertEqual(event["format"], "6×6")
+        event, = project(summaries=[{**youth, "tournament_name": "2013 г.р. · Сезон 2026/27"}])["items"]
+        self.assertEqual(event["season"], "2026/27")
+        profile = {"source_id": "liga5x5", "player_id": 44}
+        row = {**profile, "detail": "club", "matches": 1}
+        event, = project(summaries=[row], accounts=[profile])["items"]
+        self.assertIsNone(event["format"])
+        self.assertEqual(project(summaries=[{**row, "format": "7v7"}],
+                                 accounts=[profile])["items"][0]["format"], "7×7")
+
     def test_no_fabricated_season_or_format(self):
         result = project(summaries=[summary(tournament_name="Кубок", season=None, format=None)],
                          game_format="__unknown__", season="__unknown__")
         self.assertEqual(result["groups"][0]["season"], None)
         self.assertEqual(result["totals"]["goals"], 3)
         self.assertTrue(all(v is None for v in project(self.games, season="1978")["totals"].values()))
+
+    def test_bare_account_no_history_vs_published_zero_and_linked_local_stats(self):
+        # Supplying an ID must not create an empty pseudo-season. Preserve an
+        # explicit published zero, even if an old club table used placeholders.
+        bare = {"source_id": "ligastart", "account_id": 44, "name": "Крылов Лев"}
+        with patch.dict("sys.modules", {"db": type("EmptyStore", (), {"get_source_snapshot": staticmethod(lambda *_: None)})}):
+            self.assertEqual(read_career_summaries([bare], SOURCES), [])
+            self.assertEqual(read_career_summaries([{**bare, "goals": 0}], SOURCES), [])
+            live = {**bare, "career_stats": {"goals": 0}, "protocol_matches": 1,
+                    "teams": [{"team_name": "Клуб", "goals": 0}]}
+            summary, = read_career_summaries([live], SOURCES)
+            self.assertEqual(summary["goals"], 0)
+            self.assertIsNone(summary["assists"])
+            local = {**bare, "imported_only": True, "protocol_matches": 1, "goals": 7,
+                     "teams": [{"team_name": "Клуб", "goals": 7}]}
+            self.assertEqual(read_career_summaries([local], SOURCES), [])
+
+    def test_failed_public_request_vs_empty_and_latest_good_in_career(self):
+        app = FastAPI()
+        statuses = [{"source_id": "ffge", "name": "ФФГЕ", "loaded": 0},
+                    {"source_id": "ekabyte", "name": "Екабайт", "catalog_status": "request_error",
+                     "catalog_detail": "HTTP 502", "catalog_checked_at": 9}]
+        games = []
+        register(app, read_matches=lambda: games, read_summaries=lambda _: [], sources=SOURCES,
+                 read_diagnostics=lambda: {"sources": statuses})
+        endpoint = next(r.endpoint for r in app.routes if r.path == "/api/career")
+        payload = {"accounts": [A, {**B, "verified": False}]}
+        empty = endpoint(payload)
+        self.assertEqual((empty["items"], empty["import_warnings"]), ([], []))
+        statuses[0]["tournaments"] = [{"status": "ok", "matches": [
+            {"status": "request_error", "detail": "HTTP 502", "checked_at": 3},
+            {"status": "pending"}, {"status": "unpublished"}]}]
+        failed = endpoint(payload)
+        warning, = failed["import_warnings"]
+        self.assertEqual((warning["source_id"], warning["pending"], warning["unpublished"]), ("ffge", 1, 1))
+        self.assertIn("502", warning["reason"])
+        self.assertIsNone(failed["totals"]["goals"])
+        games.append({**self.games[0], "last_success": 1, "stale": True, "import_status": "request_error"})
+        stale = endpoint(payload)
+        self.assertEqual(stale["totals"]["goals"], 2)
+        self.assertEqual(stale["items"][0]["import_status"], "request_error")
+        statuses[0]["tournaments"] = []
+        self.assertEqual(endpoint(payload)["import_warnings"], [])
 
     def test_api_reads_current_revision_for_both_players(self):
         db = sqlite3.connect(":memory:")

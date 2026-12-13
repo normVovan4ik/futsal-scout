@@ -229,6 +229,9 @@ function sourceStatusText(source) {
       const updated = new Date(source.fetched_at * 1000).toLocaleString("ru-RU");
       return "данные неполные, последняя загрузка " + updated + coverage;
     }
+    if (source.blocked) return "источник ограничил доступ" + coverage;
+    const code = Number(source.status_code);
+    if (code >= 400) return "источник ответил HTTP " + code + coverage;
     return "часть данных недоступна" + coverage;
   }
   return "данные загружены";
@@ -347,7 +350,10 @@ async function doGlobalSearch(refresh) {
 
   const sources = Object.values(data.source_status || {});
   const pending = sources.some(source => source.refreshing);
-  heading.innerText = "Найдено игроков: " + data.count + " по запросу «" + query + "»";
+  const incomplete = sources.some(source => !source.ok || source.refreshing);
+  heading.innerText = incomplete && !data.count
+    ? "Поиск по доступным данным: «" + query + "»"
+    : "Найдено игроков: " + data.count + " по запросу «" + query + "»";
   window.lastSearchResults = data.results;
   cardsContainer.replaceChildren();
   if (sources.length) {
@@ -355,7 +361,8 @@ async function doGlobalSearch(refresh) {
     statusLine.className = "col-span-full text-xs text-slate-300";
     statusLine.setAttribute("role", "status");
     statusLine.textContent = sources.map(source =>
-      source.source_name + " — " + sourceStatusText(source)
+      source.source_name + " — " + sourceStatusText(source) +
+      (source.imported_count ? "; из сохранённых протоколов: " + source.imported_count : "")
     ).join(" · ");
     cardsContainer.appendChild(statusLine);
   }
@@ -1965,6 +1972,7 @@ function selectedCareerPlayer() {
 
   const accounts = player.accounts?.length ? player.accounts : Object.values(player.sources_data || {});
   const confirmed = accounts.filter((entry) => entry?.source_id &&
+    entry.confirmed !== false && entry.verified !== false &&
     (entry.account_id || entry.player_id || entry.player_url));
   return confirmed.length ? { ...player, accounts: confirmed } : null;
 }
