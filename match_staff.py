@@ -69,14 +69,21 @@ def available_opponents(matches, sources):
             continue
         for team in _sides_and_rosters(match).values():
             if team:
-                result[(source_id, _key(team))] = {
+                item = result.setdefault((source_id, _key(team)), {
                     "team": team, "source_id": source_id,
                     "source_name": sources[source_id].get("name") or source_id,
-                }
+                    "tournaments": {},
+                })
+                tid = _label(match.get("tournament_id"))
+                if tid:
+                    item["tournaments"].setdefault(tid, _label(match.get("tournament_name")) or "Турнир")
+    for item in result.values():
+        item["tournaments"] = [{"id": tid, "name": name}
+                               for tid, name in sorted(item["tournaments"].items())]
     return [item for _, item in sorted(result.items(), key=lambda pair: pair[0][::-1])]
 
 
-def build_dossier(matches, team, *, source_id=None, since=None, until=None):
+def build_dossier(matches, team, *, source_id=None, since=None, until=None, tournament_id=None):
     """Aggregate by source and exact team name. No synthetic match or appearance."""
     start, end = _date(since), _date(until)
     if (since and not start) or (until and not end) or (start and end and start > end):
@@ -93,9 +100,13 @@ def build_dossier(matches, team, *, source_id=None, since=None, until=None):
     stale = 0
     scored, conceded = 0, 0
     wins, draws, losses = 0, 0, 0
-    for match in matches:
+    # Linked fixtures may arrive in either order. Count the newest successful
+    # snapshot in the selected competition, not the first cached copy.
+    for match in sorted(matches, key=lambda row: row.get("last_success") or 0, reverse=True):
         source = match.get("source_id")
         if not _five(match) or (source_id and source != source_id):
+            continue
+        if tournament_id is not None and _label(match.get("tournament_id")) != str(tournament_id):
             continue
         home, away = _team_names(match)
         home_side, away_side = _key(home) == _key(team), _key(away) == _key(team)
@@ -147,12 +158,15 @@ def build_dossier(matches, team, *, source_id=None, since=None, until=None):
         for row in match.get("players") or ():
             if _key(row.get("team")) != _key(team):
                 continue
-            pid = row.get("player_id") or row.get("player_url")
+            # A Nagradion participant can have a different ID each season.
+            # Only an explicit public profile joins those registrations.
+            public = row.get("public_profile_id")
+            pid = public or row.get("player_id") or row.get("player_url")
             if not pid:
                 # Never merge namesakes just because a roster only lists a name.
                 unknown_names += 1
                 continue
-            key = source, str(pid)
+            key = source, bool(public), str(pid)
             if key in recorded:
                 continue
             recorded.add(key)
@@ -193,7 +207,7 @@ def build_dossier(matches, team, *, source_id=None, since=None, until=None):
     if any(p["goals_known"] < p["records"] or p["assists_known"] < p["records"] for p in players.values()):
         notes.append("Голы и передачи показаны только по известным событиям.")
     return {
-        "team": _label(team), "source_id": source_id,
+        "team": _label(team), "source_id": source_id, "tournament_id": tournament_id,
         "since": start.isoformat() if start else None, "until": end.isoformat() if end else None,
         "results": lines[:8], "leaders": leaders[:6], "notes": notes,
         "coverage": {"matches": len(lines), "scored": total, "players": len(players),
@@ -212,11 +226,14 @@ def register(app, *, read_matches, sources, read_diagnostics=None):
     @app.get("/api/staff/dossier")
     def staff_dossier(team: str = Query(..., min_length=1, max_length=180),
                       source_id: str | None = None, since: date | None = None,
-                      until: date | None = None):
+                      until: date | None = None, tournament_id: str | None = None):
         if source_id and source_id not in sources:
             raise HTTPException(400, "Неизвестная лига")
         try:
-            data = build_dossier(read_matches(), team, source_id=source_id, since=since, until=until)
+            if tournament_id is not None and (not source_id or not re.fullmatch(r"[0-9]{1,16}", tournament_id)):
+                raise ValueError("Укажите лигу и числовой ID турнира")
+            data = build_dossier(read_matches(), team, source_id=source_id, since=since, until=until,
+                                 tournament_id=tournament_id)
             data["import_warnings"] = import_warnings(read_diagnostics, {source_id} if source_id else None)
             return data
         except ValueError as exc:

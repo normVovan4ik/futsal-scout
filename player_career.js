@@ -27,7 +27,8 @@
   }
 
   function accountsFrom(player) {
-    const items = player?.accounts?.length ? player.accounts : player?.source_id ? [player]
+    const accounts = player?.accounts ?? player?.sources_data?.accounts;
+    const items = Array.isArray(accounts) ? accounts : player?.source_id ? [player]
       : Object.entries(player?.sources_data || {}).map(([source_id, row]) => ({ source_id, ...row }));
     return items.filter(row => row?.source_id && (row.player_id || row.account_id || row.player_url)
       && row.confirmed !== false && row.verified !== false).map(row => {
@@ -196,7 +197,12 @@
     select.id = "career-" + field;
     select.append(new Option(first, ""));
     for (const item of items) select.append(new Option(item?.name || item || unknown, item?.id || item || "__unknown__"));
-    select.value = view.filters[field] || "";
+    const chosen = view.filters[field] || "";
+    // A correction can remove the last record for an active filter.
+    if (chosen && !Array.from(select.options).some(item => item.value === chosen)) {
+      select.append(new Option(chosen === "__unknown__" ? unknown : chosen, chosen));
+    }
+    select.value = chosen;
     select.addEventListener("change", () => {
       view.filters[field] = select.value;
       refresh(field);
@@ -205,13 +211,18 @@
     return label;
   }
 
+  function resetFilters() {
+    view.filters = {};
+    refresh();
+  }
+
   function render(data) {
     const { filterBar, results } = view;
     filterBar.replaceChildren(
       filter("season", "Сезон", "Все сезоны", data.options.seasons),
       filter("source_id", "Источник", "Все лиги", data.options.sources),
       filter("format", "Формат", "Все форматы", data.options.formats),
-      button("Сбросить", "text-btn", () => { view.filters = {}; refresh(); })
+      button("Сбросить", "text-btn", resetFilters)
     );
     results.replaceChildren();
     const warnings = data.import_warnings || [];
@@ -221,14 +232,22 @@
       const info = el("aside", "notice");
       info.setAttribute("role", "status");
       if (warnings.length) {
-        info.append(el("strong", "", "Импорт лиги неполный. Показаны только сохранённые данные."));
+        info.append(el("strong", "", warnings.some(w => w.errors) ?
+          "Ошибка импорта. Показаны только сохранённые данные." :
+          "Импорт лиги неполный. Показаны только сохранённые данные."));
         for (const warning of warnings) {
           info.append(el("p", "", warning.source_name + " · " + warning.reason));
         }
       }
       if (!data.items.length) {
-        info.append(el("p", "", active ? "По этим фильтрам записей нет. Измените отбор."
-          : "У этого игрока пока нет загруженных протоколов или сводок."));
+        if (active) {
+          info.append(el("p", "", "По этим фильтрам записей нет."),
+            button("Показать все сезоны и лиги", "text-btn", resetFilters));
+        } else if (view.profileStatus?.some(item => item.status === "pending") && view.polls < 3) {
+          info.append(el("p", "", "Ждём ответ лиги. Сохранённых данных пока нет."));
+        } else {
+          info.append(el("p", "", "Для этого игрока нет сохранённых матчей или сводок. Выберите его турнир и загрузите протоколы."));
+        }
       } else if (!hasMatches) {
         info.append(el("p", "", "Доступны сводки, но нет протоколов по выбранным условиям."));
       }
@@ -252,9 +271,11 @@
     results.append(totals, el("h2", "timeline-title", "Сезоны и клубы"), timeline(data));
   }
 
-  async function refresh(restoreFocus, refreshProfile = false) {
+  async function refresh(restoreFocus, refreshProfile = false, polling = false) {
     if (!view?.accounts.length) return;
     const current = view;
+    clearTimeout(current.profilePoll);
+    if (refreshProfile && !polling) current.polls = 0;
     request?.abort();
     const abort = new AbortController();
     request = abort;
@@ -269,19 +290,23 @@
       const data = await response.json();
       if (abort.signal.aborted || current !== view) return;
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось загрузить карьеру");
+      if (data.profile_status) current.profileStatus = data.profile_status;
       render(data);
-      if (data.profile_status) {
-        current.profileStatus = data.profile_status;
-      }
       const issues = [...new Set((current.profileStatus || []).filter(x => x.status !== "ok").map(x => {
-        const label = { pending: "ещё загружается", stale: "показана сохранённая сводка",
+        const label = { pending: current.polls < 3 ? "ещё загружается" : "ответ задерживается, нажмите «Обновить из лиг»",
+          stale: "показана сохранённая сводка",
           unavailable: "сводка не получена", not_checked: "не запрошена в этой партии" }[x.status];
         return label ? x.source_name + " — " + label : "";
       }).filter(Boolean))];
       current.status.textContent = "Аккаунтов: " + data.account_count + (issues.length ? " · " + issues.join("; ") : "");
-      if (data.profile_status?.some(x => x.status === "pending") && !current.profilePoll) {
+      if (current.profileStatus?.some(x => x.status === "pending") && current.polls < 3) {
+        // A second pending response is not final. Bound retries, and never
+        // let an old timer abort the next player or a newer filter request.
         current.profilePoll = setTimeout(() => {
-          if (current === view && current.mount.getClientRects().length) refresh(undefined, true);
+          if (current === view && request === abort && current.mount.getClientRects().length) {
+            current.polls++;
+            refresh(undefined, true, true);
+          }
         }, 9000);
       }
       if (restoreFocus) document.getElementById("career-" + restoreFocus)?.focus({ preventScroll: true });
@@ -289,7 +314,7 @@
       if (abort.signal.aborted || current !== view) return;
       current.status.textContent = "";
       current.results.replaceChildren(el("p", "empty", "Не удалось прочитать карьеру. " + error.message),
-        button("Повторить", "text-btn", () => refresh()));
+        button("Повторить", "text-btn", () => refresh(restoreFocus, refreshProfile)));
     } finally {
       if (request === abort) current.results.removeAttribute("aria-busy");
     }
@@ -298,6 +323,7 @@
   async function open(player) {
     const mount = document.getElementById("career-root");
     if (!mount) return;
+    clearTimeout(view?.profilePoll);
     request?.abort();
     const shell = el("div", "shell");
     const bar = el("div", "bar");
@@ -315,10 +341,14 @@
     const results = el("div", "results");
     shell.append(bar, heading, filters, results);
     mount.replaceChildren(shell);
-    view = { mount, accounts, status, filterBar: filters, results, filters: {} };
+    view = { mount, accounts, status, filterBar: filters, results, filters: {}, polls: 0 };
     if (!accounts.length) {
       filters.hidden = true;
-      results.append(el("p", "empty", "Нет подтверждённых аккаунтов. Выберите игрока в поиске лиг. Тёзок нужно сверить вручную."));
+      results.append(el("p", "empty", "Нет подтверждённых аккаунтов. Выберите игрока в поиске лиг. Тёзок нужно сверить вручную."),
+        button("Перейти к поиску", "text-btn", () => {
+          window.switchTab("player-card");
+          document.getElementById("global-search-input")?.focus();
+        }));
       return;
     }
     await refresh(undefined, true);

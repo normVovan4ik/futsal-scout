@@ -62,23 +62,27 @@
     if (!root() || !data) return;
     const src = selected() || data.sources[0];
     source = src.source_id;
-    const tour = active() || src.tournaments.find(t => t.next != null) || src.tournaments[0];
-    tournament = tour?.tournament_id;
+    // An ID entered by hand may not exist in the last SQLite snapshot yet.
+    // Never display a different tournament's totals or journal in its place.
+    const tour = tournament ? active() : src.tournaments.find(t => t.next != null) || src.tournaments[0];
+    if (!tournament) tournament = tour?.tournament_id;
     const games = (tour?.matches || []).filter(m => filter === "all" ||
       (filter === "attention" ? m.status !== "ok" : m.status === filter));
     const cards = data.sources.map(s => '<button type="button" data-import="source" data-id="' +
-      escape(s.source_id) + '" aria-pressed="' + (s.source_id === source) + '"' + (loading ? ' disabled' : '') +
+      escape(s.source_id) + '" aria-pressed="' + (s.source_id === source) + '"' +
       '><b>' + escape(s.name) + '</b><span class="ids-sub">' + s.loaded + ' протоколов' +
       (s.need_attention ? ' · <em>' + s.need_attention + ' к проверке</em>' : "") +
       '</span><span class="ids-note">Протоколы: ' + stamp(s.last_protocol_success) + '</span></button>').join("");
-    const options = src.tournaments.map(t => '<option value="' + escape(t.tournament_id) + '"' +
+    const pendingOption = tournament && !tour ?
+      '<option selected value="' + escape(tournament) + '">Турнир №' + escape(tournament) + '</option>' : "";
+    const options = pendingOption + src.tournaments.map(t => '<option value="' + escape(t.tournament_id) + '"' +
       (t.tournament_id === tournament ? ' selected' : '') + '>' + escape(t.tournament_name) + ' · №' +
       escape(t.tournament_id) + '</option>').join("");
     const sourcePanel = '<div class="ids-controls"><div class="ids-grow"><label for="ids-tourney">Турнир</label>' +
-      '<select id="ids-tourney"' + (loading || !options ? " disabled" : "") + '>' +
+      '<select id="ids-tourney"' + (!options ? " disabled" : "") + '>' +
       (options || '<option>Список пуст</option>') + '</select></div>' +
       button("check", tour?.next != null ? "Продолжить импорт" : tour?.success_at ?
-        "Перепроверить турнир" : "Загрузить календарь и протоколы", tour ? "" : "disabled", "ids-primary") +
+        "Перепроверить турнир" : "Загрузить календарь и протоколы", tournament ? "" : "disabled", "ids-primary") +
       (tour?.next != null ? button("restart", "Начать заново") : "") +
       button("discover", "Обновить список") + '</div>' +
       '<p class="ids-help">Выбор другого турнира запускает импорт. «Обновить список» загружает только названия турниров. ' +
@@ -91,12 +95,15 @@
       '<input id="ids-manual-id" inputmode="numeric" pattern="[0-9]{1,16}" maxlength="16" required>' +
       '<button type="submit" class="ids-btn"' + (loading ? " disabled" : "") + '>Проверить по ID</button>' +
       link(src.source_url, "Турниры лиги") + '</form></details>';
-    let body = "";
+    let body = '<p class="ids-empty">' + (tournament ?
+      (loading ? "Ждём первый ответ по турниру №" + escape(tournament) + "." :
+        "Нет сохранённых данных по этому ID. Проверьте номер или повторите загрузку.") :
+      "Турниров нет. Обновите список лиги или введите ID из ссылки на турнир.") + '</p>';
     if (tour) {
       const filters = [
         ["all", "Все матчи"], ["attention", "Нужна проверка"], ["unpublished", "Нет публикации"],
         ["pending", "Не проверено"], ["partial", "Частично"], ["request_error", "Сбой запроса"],
-        ["parse_error", "Сбой разбора"],
+        ["parse_error", "Сбой разбора"], ["empty_protocol", "Пустой протокол"],
         ["unknown", "Причина неизвестна"]
       ];
       const progress = tour.completed > 0 ? 100 * tour.loaded / tour.completed : 0;
@@ -106,7 +113,7 @@
         '<div class="ids-note">' + (tour.completed == null ? 'Календарь пока не сопоставлен.' :
           'Без протокола: ' + Math.max(tour.completed - tour.loaded, 0)) + ' · Сохранённых после сбоя: ' +
         tour.stale + '</div><div class="ids-note">Последний сохранённый протокол: ' + stamp(tour.last_protocol_success) + '</div>' +
-        (tour.next != null ? '<div class="ids-note">Позиция в календаре: ' + tour.next + ' из ' + tour.completed + '.</div>' : '') +
+        (tour.next != null ? '<div class="ids-note">Обработано в этой очереди: ' + tour.next + ' из ' + (tour.total ?? tour.completed) + '.</div>' : '') +
         '</div><div><div class="ids-kicker">КАЛЕНДАРЬ</div>' + pill(tour.status, tour.success_at) +
         (tour.future ? '<div class="ids-note">Матчей без подтверждённого счёта: ' + tour.future + '. Не входят в расчёт.</div>' : '') +
         (tour.detail ? '<div class="ids-note">' + escape(tour.detail) + '</div>' : '') +
@@ -120,7 +127,7 @@
           (filter === id ? " selected" : "") + '>' + label + '</option>').join("") +
         '</select></label></div>' + (games.length ? '<ul class="ids-list">' + games.slice(0, count).map(renderRow).join("") + '</ul>' +
           (games.length > count ? button("more", "Ещё матчи") : "") :
-          '<p class="ids-empty">' + (tour.matches.length ? 'Подходящих матчей нет.' :
+          '<p class="ids-empty">' + (tour.matches.length ? 'По фильтру нет матчей. Выберите «Все матчи».' :
             tour.completed === 0 ? 'В доступном календаре пока нет завершённых матчей.' :
               'Нет сохранённых протоколов. Загрузите календарь и протоколы кнопкой над таблицей.') + '</p>') + journal();
     }
@@ -161,8 +168,9 @@
   }
   async function check(payload) {
     if (loading) return;
-    requestId++;
+    const id = ++requestId;
     loading = true;
+    if (payload.tournament_id) tournament = String(payload.tournament_id);
     const single = payload.match_id != null;
     const full = !single && !payload.catalog;
     if (full) payload.batch_size = 4;
@@ -176,15 +184,16 @@
       (warnings ? " · неполных протоколов: " + warnings : "") +
       (ignored ? " · запоздавших ответов: " + ignored : "");
     async function readProgress() {
-      data = await query();
-      if (payload.tournament_id) tournament = String(payload.tournament_id);
+      const snapshot = await query();
+      if (id === requestId) data = snapshot;
     }
     try {
       let result;
       do {
         result = await query(payload);
+        if (id !== requestId) return;
         if (payload.catalog) {
-          if (result.status !== "ok") throw Error(result.detail || "Список не получен.");
+          if (result.status !== "ok") throw Error(result.detail || data.labels[result.status] || "Список не получен.");
           notice = "Турниров в списке: " + result.count + ". Протоколы ещё не загружались в этой проверке.";
           break;
         }
@@ -199,7 +208,7 @@
           failures || warnings || ignored) problem = true;
         const partial = result.calendar_status === "partial" ? "Календарь неполный. " : "";
         const progress = full && result.total != null ?
-          "Проверено по календарю: " + (result.processed ?? done) + " из " + result.total + ". " : "";
+          "Обработано в очереди: " + (result.processed ?? done) + " из " + result.total + ". " : "";
         const current = full && result.loaded != null ? "Сейчас в базе: " + result.loaded + ". " : "";
         notice = partial + progress + current + summary();
         if (detail) notice += ". " + detail;
@@ -216,37 +225,52 @@
         payload.revision = result.revision;
         delete payload.restart;
         await readProgress();
+        if (id !== requestId) return;
         draw();
       } while (true);
     } catch (err) {
+      if (id !== requestId) return;
       notice = "Обновление не завершено. " + err.message + (done ? " " + summary() : "");
       problem = true;
-    } finally {
-      try {
-        await readProgress();
-      } catch {
-        notice += " Не удалось обновить экран. Показаны предыдущие данные.";
-        problem = true;
-      }
-      loading = false;
-      draw();
-      if (!payload.catalog) window.dispatchEvent(new CustomEvent("futsal:imports-updated", {
-        detail: { source_id: source, tournament_id: tournament, changed }
-      }));
     }
+    if (id !== requestId) return;
+    try {
+      await readProgress();
+    } catch {
+      if (id !== requestId) return;
+      notice += " Не удалось обновить экран. Показаны предыдущие данные.";
+      problem = true;
+    }
+    if (id !== requestId) return;
+    loading = false;
+    draw();
+    if (!payload.catalog) window.dispatchEvent(new CustomEvent("futsal:imports-updated", {
+      detail: { source_id: payload.source_id, tournament_id: payload.tournament_id, changed }
+    }));
+  }
+  function select(sid, tid) {
+    // The server may finish writing the current batch. Stop scheduling its
+    // following batches and ignore late success, errors and SQLite snapshots.
+    requestId++;
+    loading = false;
+    source = sid;
+    tournament = tid;
+    filter = "all";
+    count = 24;
+    notice = "";
+    problem = false;
   }
   document.addEventListener("click", event => {
     const target = event.target.closest("#imports-root [data-import]");
-    if (!target || loading) return;
+    if (!target) return;
     const action = target.dataset.import;
+    if (loading && action !== "source") return;
     if (action === "refresh") return open();
     if (action === "source") {
-      source = target.dataset.id;
-      tournament = null;
-      filter = "all";
-      count = 24;
-      notice = "";
+      if (target.dataset.id === source) return;
+      select(target.dataset.id);
       draw();
+      return open();
     } else if (action === "more") {
       count += 24;
       draw();
@@ -257,11 +281,10 @@
     }
   });
   document.addEventListener("change", e => {
-    if (loading || !["ids-tourney", "ids-filter"].includes(e.target.id)) return;
+    if (!["ids-tourney", "ids-filter"].includes(e.target.id)) return;
     if (e.target.id === "ids-tourney") {
-      tournament = e.target.value;
-      filter = "all";
-      count = 24;
+      if (e.target.value === tournament) return;
+      select(source, e.target.value);
       return check({ source_id: source, tournament_id: tournament });
     } else filter = e.target.value;
     count = 24;
@@ -279,11 +302,9 @@
     }
   });
   function goTo(sid) {
-    if (!loading) {
-      source = sid || undefined;
-      tournament = undefined;
-      count = 24;
-      filter = "all";
+    if (source !== sid && (sid || !loading)) {
+      select(sid || undefined);
+      draw();
     }
     window.switchTab("imports");
   }

@@ -103,22 +103,41 @@ def _item(raw, *, source_id, player_id, source, detail, official=False, account_
     }
 
 
+def club_key(team):
+    """For comparison only. Keep the publisher's spelling in every visible row."""
+    return " ".join(str(team or "").casefold().replace("ё", "е").split())
+
+
+def season_key(season):
+    text = str(season or "").strip()
+    pair = re.fullmatch(r"(?:19|20)?(\d{2})\s*[/–—-]\s*(?:19|20)?(\d{2})", text)
+    if pair and (int(pair[2]) - int(pair[1])) % 100 == 1:
+        return pair[1] + "/" + pair[2]
+    return text
+
+
 def _scope(row):
-    team = " ".join(str(row.get("team") or "").casefold().replace("ё", "е").split())
+    team = club_key(row.get("team"))
     tour = row.get("tournament_id")
-    return (str(tour), team) if tour else (row.get("tournament_name"), row.get("season"), team)
+    return (str(tour), team) if tour else (row.get("tournament_name"), season_key(row.get("season")),
+                                          row.get("format"), team)
 
 
 def _preferred(rows):
-    """Use one authoritative version per tournament/club, not a sum."""
+    """Use the freshest known value per metric within the same tournament/club."""
     grouped = defaultdict(list)
     for row in rows:
         grouped[_scope(row)].append(row)
     for group in grouped.values():
-        # A fresh table/profile wins. For equal/unknown time prefer the record
-        # that publishes more metrics. Never add numbers across two summaries.
-        yield max(group, key=lambda item: (item.get("fetched_at") or 0,
-                           sum(item[m] is not None for m in METRICS)))
+        group.sort(key=lambda item: (item.get("fetched_at") or 0,
+                                    sum(item[m] is not None for m in METRICS)), reverse=True)
+        best = dict(group[0])
+        for other in group[1:]:
+            for field in METRICS:
+                if best[field] is None and other[field] is not None:
+                    best[field] = other[field]
+                    best.setdefault("metric_sources", {})[field] = other.get("source_url")
+        yield best
 
 
 def import_warnings(read_diagnostics, wanted=None):
@@ -134,7 +153,8 @@ def import_warnings(read_diagnostics, wanted=None):
         failures = []
 
         def check(status, detail, at, stage):
-            if status in {"request_error", "parse_error", "blocked", "unknown", "partial"}:
+            if status in {"request_error", "parse_error", "blocked", "unknown", "partial",
+                          "empty_protocol", "empty_catalog"}:
                 failures.append((at or 0, stage, status, detail or ""))
 
         check(league.get("catalog_status"), league.get("catalog_detail"),
@@ -154,6 +174,7 @@ def import_warnings(read_diagnostics, wanted=None):
             status = "pending" if pending else "unpublished"
         label = {"request_error": "сбой запроса к лиге", "blocked": "доступ ограничен",
                  "partial": "данные получены не полностью",
+                 "empty_protocol": "в таблице протокола нет игроков", "empty_catalog": "в каталоге нет турниров",
                  "parse_error": "не распознан формат", "unknown": "причина не установлена",
                  "pending": "есть непроверенные матчи", "unpublished": "есть неопубликованные протоколы"}[status]
         reason = f"{stage}: {label}" if stage else label
@@ -230,6 +251,13 @@ def read_career_summaries(accounts, sources):
             continue
         account_url = scoped_url(account.get("player_url"), source) or f'{source["base_url"]}/player/{player_id}'
         options = dict(source_id=source_id, player_id=player_id, source=source, account_url=account_url)
+        if "career_source_account" in account:
+            # Projected card totals are never a second published summary.
+            # Keep only the old, source-backed row for this exact identity.
+            original = account.get("career_source_account")
+            account = (original if isinstance(original, dict) and original.get("source_id") == source_id
+                       and profile_id(original, source) == player_id
+                       and original.get("verified") is not False and original.get("confirmed") is not False else {})
         preferred = []
         if source_id in {"ffge", "ekabyte"}:
             if source_id not in stored_tables:
@@ -271,13 +299,21 @@ def read_career_summaries(accounts, sources):
                           or (account.get("protocol_matches") and not account.get("career_stats")
                               and account.get("career_contains_protocol_rows") is not False))
         preferred = [row for row in preferred if any(row[m] is not None for m in METRICS)]
-        active_clubs = {_scope(row)[-1] for row in preferred}
+        active_clubs = defaultdict(list)
+        for row in preferred:
+            active_clubs[club_key(row["team"])].append(row)
         for team in legacy_teams:
             if team.get("protocol_url") or "protocols_partial" in team:
                 continue
             row = _item(team, detail="summary" if team.get("tournament_id") else "club", **options)
-            if (not from_protocols and _scope(row)[-1] not in active_clubs
-                    and any(row[m] is not None for m in METRICS)):
+            if from_protocols or not any(row[m] is not None for m in METRICS):
+                continue
+            existing = active_clubs[club_key(row["team"])]
+            # A season from an old card can fill an unrelated gap. Do not
+            # inject its broad club total on top of an already indexed season.
+            if not existing or row.get("tournament_id") or (row["season"] and all(
+                    other["season"] and season_key(other["season"]) != season_key(row["season"])
+                    for other in existing)):
                 preferred.append(row)
 
         if not preferred and not from_protocols:

@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 
 from fastapi import HTTPException
 
-from career_sources import format_label, import_warnings, season_label
+from career_sources import club_key, format_label, import_warnings, season_key, season_label
 
 
 METRICS = ("matches", "protocol_matches", "goals", "assists", "yellow_cards", "red_cards", "mvp_count")
@@ -107,21 +107,27 @@ def _item(data, player, person, account, config, detail):
         "tournament_id": _text(data.get("tournament_id")) or None,
         "tournament_name": tournament or None, "season": season, "format": fmt,
         "detail": detail, "values": values, "excluded": set(), "references": [],
+        "_metric_sources": {k: _source_url(v, config) for k, v in data["metric_sources"].items()}
+                           if detail != "match" and isinstance(data.get("metric_sources"), dict) else {},
     }
 
 
 def _same_scope(row, narrower):
     if row["detail"] == "account":
         return True
-    if row["team"] and narrower["team"] and row["team"].casefold() != narrower["team"].casefold():
+    if row["team"] and narrower["team"] and club_key(row["team"]) != club_key(narrower["team"]):
         return False
     if row["detail"] == "club":
-        # An annual club summary must not suppress another season's evidence.
-        return not row["season"] or not narrower["season"] or row["season"] == narrower["season"]
+        # An annual club summary must not suppress another season or format.
+        if row["format"] and narrower["format"] and row["format"] != narrower["format"]:
+            return False
+        return (not row["season"] or not narrower["season"]
+                or season_key(row["season"]) == season_key(narrower["season"]))
     if row["tournament_id"] and narrower["tournament_id"]:
         return row["tournament_id"] == narrower["tournament_id"]
     return (row["tournament_name"] == narrower["tournament_name"]
-            and row["season"] == narrower["season"] and row["format"] == narrower["format"])
+            and season_key(row["season"]) == season_key(narrower["season"])
+            and row["format"] == narrower["format"])
 
 
 def _evidence(accounts, matches, summaries, sources):
@@ -160,8 +166,8 @@ def _evidence(accounts, matches, summaries, sources):
         if detail not in levels:
             continue
         item = _item(summary, summary, person, accounts[person], sources[src], detail)
-        key = (person, item["team"], item["tournament_id"] or item["tournament_name"],
-               item["season"], item["format"], detail)
+        key = (person, club_key(item["team"]), item["tournament_id"] or item["tournament_name"],
+               season_key(item["season"]), item["format"], detail)
         if key in seen:
             continue
         seen.add(key)
@@ -227,8 +233,17 @@ def _deduplicate(items):
                     covered[field].update(keys)
         reference = {k: item[k] for k in ("source_id", "source_name", "source_url")}
         reference["fields"] = [f for f in METRICS if item["values"][f] is not None and f not in item["excluded"]]
+        sources_by_field = item.pop("_metric_sources")
         if key not in unique:
-            item["references"].append(reference)
+            # A newer summary can omit one stat still available in another
+            # official table. Attribute the fallback to that actual page.
+            by_url = {item["source_url"]: reference}
+            for field in reference["fields"][:]:
+                url = sources_by_field.get(field)
+                if url and url != item["source_url"]:
+                    reference["fields"].remove(field)
+                    by_url.setdefault(url, {**reference, "source_url": url, "fields": []})["fields"].append(field)
+            item["references"].extend(by_url.values())
             unique[key] = item
             continue
         duplicates += 1
@@ -260,6 +275,10 @@ def build_career(accounts, matches, summaries, *, sources, season=None, source_i
 
     def choices(field, reverse=False):
         values = {r[field] for r in evidence}
+        if field == "season":
+            # Show one filter for equivalent short/long season spellings.
+            aliases = {season_key(v): v for v in sorted(values - {None}, key=lambda value: (len(value), value))}
+            values = set(aliases.values()) | ({None} if None in values else set())
         ordered = sorted(values - {None}, reverse=reverse)
         return ordered + ([None] if None in values else [])
 
@@ -267,7 +286,9 @@ def build_career(accounts, matches, summaries, *, sources, season=None, source_i
                "sources": [{"id": src, "name": sources[src].get("name", src)} for src in choices("source_id")]}
     filters = {"season": _text(season), "source_id": _text(source_id), "format": _format(game_format)}
     # Filter first, so a duplicate can still be inspected in either provider.
-    selected = [r for r in evidence if all(not v or (r[k] or "__unknown__") == v for k, v in filters.items())]
+    selected = [r for r in evidence if all(
+        not v or (r[k] or "__unknown__") == v or (k == "season" and season_key(r[k]) == season_key(v))
+        for k, v in filters.items())]
 
     selected.sort(key=_priority, reverse=True)
     items, duplicates = _deduplicate(selected)
@@ -275,7 +296,7 @@ def build_career(accounts, matches, summaries, *, sources, season=None, source_i
     timeline = defaultdict(list)
     for index, row in enumerate(items):
         row["excluded"] = sorted(row["excluded"])
-        group = (row["season"], row["team"], row["format"], row["source_id"],
+        group = (season_key(row["season"]), club_key(row["team"]), row["format"], row["source_id"],
                  row["tournament_id"] or row["tournament_name"], row["detail"] in ("account", "club"))
         timeline[group].append(index)
     groups = [{**{k: items[idx[0]][k] for k in ("season", "format", "team", "tournament_name",

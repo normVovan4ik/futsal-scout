@@ -22,6 +22,33 @@ def fixture(mid=1, **edits):
 
 
 class MatchStaffTests(unittest.TestCase):
+    def test_dossier_scope_latest_linked_result_and_public_identity(self):
+        old = fixture(1, canonical_match_id="same", last_success=10)
+        new = fixture(2, canonical_match_id="same", last_success=20, home_score=4,
+                      players=[dict(name="П. Тест", team="Рубин", player_id="11",
+                                    public_profile_id="77", goals=1)])
+        other = fixture(3, tournament_id="555", players=[
+            dict(name="П. Тест", team="Рубин", player_id="22", public_profile_id="77", goals=2),
+            dict(name="Тёзка", team="Рубин", player_id="77", goals=1),
+        ])
+        rows = [old, other, new]
+        teams = available_opponents(rows, {"ffge": {}})
+        self.assertEqual([t["id"] for t in teams[0]["tournaments"]], ["310", "555"])
+        for order in (rows, list(reversed(rows))):
+            data = build_dossier(order, "Рубин")
+            self.assertEqual(data["totals"]["goals_for"], 7)
+            self.assertEqual([(p["name"], p["goals"]) for p in data["leaders"]],
+                             [("П. Тест", 3), ("Тёзка", 1)])
+        app = FastAPI()
+        register(app, read_matches=lambda: rows, sources={"ffge": {}})
+        dossier = next(r.endpoint for r in app.routes if r.path == "/api/staff/dossier")
+        scope = dossier("Рубин", "ffge", tournament_id="310")
+        self.assertEqual(scope["totals"]["goals_for"], 4)
+        self.assertEqual(scope["coverage"]["matches"], 1)
+        self.assertEqual(dossier("Рубин", "ffge", tournament_id="777")["results"], [])
+        with self.assertRaises(HTTPException):
+            dossier("Рубин", tournament_id="310")
+
     def test_known_format_only_and_away_team_perspective(self):
         matches = [fixture(i, format=f) for i, f in enumerate(
             ("5x5", "5Х5", "5×5", "5 x 5", "5v5", "7×7", None))]

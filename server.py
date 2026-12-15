@@ -22,7 +22,7 @@ import os
 
 from pathlib import Path
 
-from urllib.parse import urljoin, urlparse, quote
+from urllib.parse import urljoin, urlparse, quote, parse_qs
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -253,6 +253,16 @@ def fetch_import_page(url):
 
     if not trusted(url):
         return None, {"ok": False, "error": "Недопустимый адрес источника"}
+    def route(value):
+        parsed = urlparse(value)
+        path = parsed.path.rstrip("/")
+        # A trailing slash or canonical numeric Nagradion route is harmless;
+        # a different calendar round/tab, tournament, match or login is not.
+        path = re.sub(r"^/tournament/(\d+)(?=/|$)", r"/tournament\1", path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        return path, tuple((key, tuple(query.get(key, ())))
+                           for key in ("round_id", "active", "season_id"))
+
     current, hops, retried = url, 0, False
     while True:
         page, status = get_soup_with_status(current, allow_redirects=False)
@@ -265,8 +275,12 @@ def fetch_import_page(url):
             except ValueError:
                 target = ""
             if trusted(target) and target != current:
-                current, hops = target, hops + 1
-                continue
+                if route(target) == route(url):
+                    current, hops = target, hops + 1
+                    continue
+                return None, {**status, "ok": False, "route_changed": True,
+                              "error": "Источник перенаправил на другую страницу: "
+                                       + urlparse(target).path[:160]}
         if not retried and (status.get("transient") or code in {502, 503, 504}):
             retried = True
             time.sleep(0.35)
@@ -313,7 +327,8 @@ def get_nagradion_catalog(source_id, health=None):
     if saved and time.time() - saved[1] < 1800:
         return saved[0], True
     previous = saved or db.get_source_snapshot(source_id, "catalog-v2")
-    soup, status = get_soup_with_status(SOURCES[source_id]["base_url"] + "/tournament-plan", allow_redirects=False)
+    fetched_at = time.time()
+    soup, status = fetch_import_page(SOURCES[source_id]["base_url"] + "/tournament-plan")
     if health is not None:
         health.update(status)
     tournaments = {}
@@ -341,7 +356,8 @@ def get_nagradion_catalog(source_id, health=None):
             tournaments.setdefault(tournament_id, title)
         seeded = {tid: tournaments.pop(tid, title) for tid, title in NAGRADION_SEEDS[source_id]} if public.nodes else {}
         catalog = list({**seeded, **tournaments}.items())
-        db.save_source_snapshot(source_id, "catalog-v3", catalog)
+        if not db.save_source_snapshot(source_id, "catalog-v3", catalog, fetched_at=fetched_at):
+            catalog = db.get_source_snapshot(source_id, "catalog-v3")[0]
         return catalog, True
     return (previous[0] if previous else NAGRADION_SEEDS[source_id]), False
 
@@ -388,6 +404,7 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
     if any(k in player_url for k in ["liga5x5.ru", "ligastart.ru"]) and "season_id=" not in player_url:
         fetch_url = f"{player_url}?season_id=all" if "?" not in player_url else f"{player_url}&season_id=all"
 
+    fetched_at = time.time()
     soup = get_soup(fetch_url)
 
     if not soup:
@@ -406,7 +423,7 @@ def parse_player_teams_detail(player_url: str) -> list[dict]:
     pid = profile_id({"player_url": player_url}, SOURCES[sid]) if sid else None
     authoritative = parse_joinsport_profile_rows(soup) if pid else []
     if authoritative:
-        db.save_source_snapshot(sid, f"joinsport-profile-v1:{pid}", authoritative)
+        db.save_source_snapshot(sid, f"joinsport-profile-v1:{pid}", authoritative, fetched_at=fetched_at)
 
     table = soup.select_one("table.table--player") or soup.select_one("table")
     has_season_rows = bool(table and table.select_one(".table__season-total"))
@@ -563,6 +580,7 @@ def search_liga_source(source_key: str, query: str, status_out: dict | None = No
 
     url = f"{src['base_url']}/participants/players?season_id=all&name={quote(query.strip())}"
 
+    fetched_at = time.time()
     soup, fetch_st = get_soup_with_status(url)
 
     if status_out is not None:
@@ -579,7 +597,8 @@ def search_liga_source(source_key: str, query: str, status_out: dict | None = No
     if table is None:
         page_text = normalize_name_for_match(soup.get_text(" ", strip=True))
         if any(message in page_text for message in ("ничего не найдено", "игроки не найдены", "нет игроков")):
-            db.save_source_snapshot(source_key, cache_key, [])
+            if not db.save_source_snapshot(source_key, cache_key, [], fetched_at=fetched_at):
+                return db.get_source_snapshot(source_key, cache_key)[0]
             return []
         return unavailable("Таблица игроков отсутствует или изменила формат")
     headers = [re.split(r"\s*\(", th.get_text(" ", strip=True).casefold())[0] for th in table.select("th")]
@@ -691,8 +710,9 @@ def search_liga_source(source_key: str, query: str, status_out: dict | None = No
 
         })
 
+    if not db.save_source_snapshot(source_key, cache_key, players, fetched_at=fetched_at):
+        players = db.get_source_snapshot(source_key, cache_key)[0]
     _set_cache(cache_key, players)
-    db.save_source_snapshot(source_key, cache_key, players)
 
     return players
 
@@ -1020,11 +1040,12 @@ def refresh_nagradion_index(source_id):
             return "fresh"
         if limited.is_set():
             return "blocked"
+        fetched_at = time.time()
         soup, status = get_soup_with_status(f"{base}/tournament{tournament_id}/player-stats")
         if soup:
             rows = parse_nagradion_table(soup, source_id, tournament_id, name)
             if rows is not None and (rows or not saved.get(tournament_id, ([],))[0]):
-                db.save_source_snapshot(namespace, tournament_id, rows)
+                db.save_source_snapshot(namespace, tournament_id, rows, fetched_at=fetched_at)
                 return "fresh"
         if status.get("blocked"):
             limited.set()
@@ -1056,9 +1077,9 @@ def refresh_nagradion_index(source_id):
 
 
 def refresh_public_protocols(source_id, tournament_id, name, base, limited):
-    checked_at = time.time()
+    calendar_started = time.time()
     page, status = fetch_import_page(f"{base}/tournament{tournament_id}/calendar")
-    games = import_diagnostics.observe_calendar(source_id, tournament_id, name, page, status, now=checked_at)
+    games = import_diagnostics.observe_calendar(source_id, tournament_id, name, page, status, now=calendar_started)
     if status.get("blocked"):
         limited.set()
     if games is None:
@@ -1075,10 +1096,11 @@ def refresh_public_protocols(source_id, tournament_id, name, base, limited):
         checked_at = time.time()
         protocol, match_status = fetch_import_page(base + path)
         import_diagnostics.observe_protocol(source_id, tournament_id, name, path, protocol, match_status,
-                                            now=checked_at)
+                                            now=checked_at, background_since=calendar_started)
         if match_status.get("blocked"):
             limited.set()
-    return import_diagnostics.refresh_nagradion_rollup(source_id, tournament_id, name)
+    return import_diagnostics.refresh_nagradion_rollup(source_id, tournament_id, name,
+                                                       background_since=calendar_started)
 
 
 def read_nagradion_index(source_id):
@@ -1123,10 +1145,13 @@ def nagradion_profile_for_rows(source_id, rows):
     hostname = urlparse(SOURCES[source_id]["base_url"]).hostname
     profiles = [f"https://{hostname}/player/{player_id}", rows[0]["player_url"]]
     for url in dict.fromkeys(profiles):
+        fetched_at = time.time()
         profile = parse_nagradion_player_profile(url, hostname, include_tournaments=tournament_ids)
         if profile and (profile["match_counts"] or profile.get("career_rows")):
-            db.save_source_snapshot(source_id, key, {"profile": profile, "tournaments": tournament_ids})
-            return profile
+            if db.save_source_snapshot(source_id, key, {"profile": profile, "tournaments": tournament_ids},
+                                       fetched_at=fetched_at):
+                return profile
+            return db.get_source_snapshot(source_id, key)[0]["profile"]
     return previous[0]["profile"] if previous else None
 
 
@@ -1256,12 +1281,13 @@ def aggregate_player_accounts(raw_accounts):
         summary = sources.setdefault(source_id, {
             "source_id": source_id, "source_name": account["source_name"],
             "badge_color": source.get("badge_color", "slate"), "player_url": "",
-            "matches_known": True, "assists_known": True, "protocol_matches": 0,
+            "matches_known": True, "goals_known": True, "assists_known": True, "protocol_matches": 0,
             **dict.fromkeys(stats_fields, 0),
         })
         if not summary["player_url"]:
             summary["player_url"] = account.get("player_url")
         summary["matches_known"] &= account["matches_known"]
+        summary["goals_known"] &= account.get("goals_known", account.get("goals") is not None)
         summary["assists_known"] &= account["assists_known"]
         summary["protocol_matches"] += read_match_count(account.get("protocol_matches")) or 0
         for field in stats_fields:
@@ -1289,6 +1315,8 @@ def aggregate_player_accounts(raw_accounts):
         "sources_found": [summary["source_name"] for summary in sources.values()],
         "matches_known": all(account["matches_known"] for account in accounts),
         "assists_known": all(account["assists_known"] for account in accounts),
+        "goals_known": all(account.get("goals_known", True) for account in accounts),
+        "stats_partial": sorted({metric for account in accounts for metric in account.get("stats_partial", [])}),
         "protocol_matches": sum(summary["protocol_matches"] for summary in sources.values()),
         "total_mvp": totals.pop("mvp_count"), "total_pts": totals["goals"] + totals["assists"],
         "sample_url": next((a["player_url"] for a in accounts if a.get("player_url")), None),
@@ -1359,16 +1387,16 @@ def group_player_accounts(players):
 _team_detail_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="player-teams")
 
 
-def search_imported_accounts(query):
+def search_imported_accounts(query, matches=None):
     """Find source-scoped identities from last-good protocols, even with the league offline."""
     tokens = normalize_name_for_match(query).split()
     groups = {}
     seen = set()
-    for match in import_diagnostics.read_matches():
+    for match in (import_diagnostics.read_matches() if matches is None else matches):
         sid = match["source_id"]
         if sid not in SOURCES:
             continue
-        key = match.get("canonical_match_id") or (match["tournament_id"], match["match_id"])
+        key = match.get("canonical_match_id") or (sid, match["tournament_id"], match["match_id"])
         for person in match.get("players", []):
             name = person.get("name")
             pid = person.get("player_id")
@@ -1392,18 +1420,61 @@ def search_imported_accounts(query):
                 team = {"team_name": team_name, "division": SOURCES[sid]["name"],
                         "matches_known": True, "assists_known": True, **dict.fromkeys(PLAYER_STAT_FIELDS, 0)}
                 account["teams"].append(team)
-            account["protocol_matches"] += 1
+            account["protocol_matches"] += int(person.get("in_protocol") is True)
             for item in (account, team):
                 if item is None:
                     continue
                 item["matches_known"] &= isinstance(person.get("played"), bool)
                 item["matches"] += int(person.get("played") is True)
                 item["assists_known"] &= person.get("assists") is not None
-                for field in PLAYER_STAT_FIELDS[1:]:
-                    item[field] += read_match_count(person.get(field)) or 0
+                for field in (*PLAYER_STAT_FIELDS[1:], "mvp_count"):
+                    item[field] = item.get(field, 0) + (read_match_count(person.get(field)) or 0)
     for account in groups.values():
         account["total_pts"] = account["goals"] + account["assists"]
     return groups
+
+
+def _stats_view(view, fields):
+    totals = view["totals"]
+    return {**{key: totals.get(key) for key in fields},
+            "matches_known": totals.get("matches") is not None,
+            "goals_known": totals.get("goals") is not None,
+            "assists_known": totals.get("assists") is not None}
+
+
+def project_search_account(account, matches, summaries):
+    # Use the same evidence and per-metric rules as the career screen. Keep
+    # original source summaries separate; projected values are not new evidence.
+    career = player_career.build_career([account], matches, summaries, sources=SOURCES)
+    fields = (*PLAYER_STAT_FIELDS, "mvp_count", "protocol_matches")
+    totals = _stats_view(career, fields)
+    if not career["items"]:
+        return account
+    teams = []
+    names = list(dict.fromkeys(row["team"] for row in career["items"] if row["team"]))
+    for name in names:
+        rows = [row for row in career["items"] if row["team"] == name]
+        teams.append({"team_name": name, "division": account["source_name"],
+                      **_stats_view(player_career._stats(rows), PLAYER_STAT_FIELDS)})
+    return {**account, **totals, "teams": teams, "career_source_account": account,
+            "career_contains_protocol_rows": True, "stats_partial": career["partial"],
+            "total_pts": (totals["goals"] or 0) + (totals["assists"] or 0)}
+
+
+def sync_group_projection(result, accounts, matches):
+    # Cards with multiple verified accounts must not double-count an explicitly
+    # linked match. Keep provider-specific drill-downs as published.
+    career = player_career.build_career(accounts, matches, read_career_summaries(accounts, SOURCES),
+                                        sources=SOURCES)
+    if not career["items"]:
+        return
+    totals = _stats_view(career, (*PLAYER_STAT_FIELDS, "mvp_count", "protocol_matches"))
+    for field in PLAYER_STAT_FIELDS:
+        result["total_" + field] = totals.get(field) or 0
+    result.update(matches_known=totals["matches_known"], goals_known=totals["goals_known"],
+                  assists_known=totals["assists_known"], total_mvp=totals["mvp_count"] or 0,
+                  total_pts=(totals["goals"] or 0) + (totals["assists"] or 0),
+                  protocol_matches=totals["protocol_matches"] or 0, stats_partial=career["partial"])
 
 
 def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, dict]]:
@@ -1435,16 +1506,21 @@ def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, di
             status[source_id]["count"] = len(found)
             players.extend(dict(player) for player in found)
 
-    imported = search_imported_accounts(lookup)
+    matches = import_diagnostics.read_matches()
+    imported = search_imported_accounts(lookup, matches)
+    linked = set()
     for player in players:
-        local = imported.pop(account_identity(player), None)
+        key = account_identity(player)
+        local = imported.pop(key, None)
         if local:
-            player["protocol_matches"] = local["protocol_matches"]
-            status[local["source_id"]]["imported_count"] = status[local["source_id"]].get("imported_count", 0) + 1
-    for local in imported.values():
+            linked.add(key)
+            health = status[local["source_id"]]
+            health["imported_count"] = health.get("imported_count", 0) + 1
+    for key, local in imported.items():
         health = status[local["source_id"]]
         health["imported_count"] = health.get("imported_count", 0) + 1
         health["count"] += 1
+        linked.add(key)
         players.append(local)
 
     details = {}
@@ -1463,7 +1539,16 @@ def search_all_sources_with_status(query: str) -> tuple[list[dict], dict[str, di
         if avatar:
             players[index]["avatar"] = avatar[0]
 
+    if linked:
+        relevant = [player for player in players if account_identity(player) in linked]
+        summaries = read_career_summaries(relevant, SOURCES)
+        players = [project_search_account(player, matches, summaries)
+                   if account_identity(player) in linked else player for player in players]
     results = group_player_accounts(players)
+    for result in results:
+        accounts = result["accounts"]
+        if len(accounts) > 1 and any(account_identity(a) in linked for a in accounts):
+            sync_group_projection(result, accounts, matches)
     variants = {}
     for player in results:
         key = name_key(player["name"])
@@ -1997,25 +2082,25 @@ STATIC_DIR = Path(__file__).parent
 
 def serve_index():
 
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
 
 @app.get("/app.js")
 
 def get_app_js():
 
-    return FileResponse(str(STATIC_DIR / "app.js"), media_type="application/javascript")
+    return FileResponse(str(STATIC_DIR / "app.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 @app.get("/futsal_2d_engine.js")
 
 def get_futsal_2d_engine():
 
-    return FileResponse(str(STATIC_DIR / "futsal_2d_engine.js"), media_type="application/javascript")
+    return FileResponse(str(STATIC_DIR / "futsal_2d_engine.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 @app.get("/style.css")
 
 def get_style_css():
 
-    return FileResponse(str(STATIC_DIR / "style.css"), media_type="text/css")
+    return FileResponse(str(STATIC_DIR / "style.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
 
 @app.get("/favicon.ico")
 def get_favicon():
@@ -2041,12 +2126,12 @@ def get_public_asset(asset: str):
     media_type = _PUBLIC_ASSETS.get(asset)
     if not media_type or not (STATIC_DIR / asset).is_file():
         raise HTTPException(404, "Файл не найден")
-    return FileResponse(STATIC_DIR / asset, media_type=media_type)
+    return FileResponse(STATIC_DIR / asset, media_type=media_type, headers={"Cache-Control": "no-cache"})
 
 
 def _feature_asset(file_name, media_type):
     def serve():
-        return FileResponse(STATIC_DIR / file_name, media_type=media_type)
+        return FileResponse(STATIC_DIR / file_name, media_type=media_type, headers={"Cache-Control": "no-cache"})
     return serve
 
 
@@ -2079,10 +2164,12 @@ def refresh_career_profiles(accounts):
         tournaments = previous[0].get("tournaments", ()) if previous and isinstance(previous[0], dict) else ()
         aliases = profile_aliases.get((sid, pid), ())
         public_id = next(iter(aliases)) if len(aliases) == 1 else pid
+        fetched_at = time.time()
         parsed = parse_nagradion_player_profile(public_id, base_domain=urlparse(source["base_url"]).hostname,
                                                include_tournaments=tournaments)
         if parsed and parsed.get("career_rows"):
-            db.save_source_snapshot(sid, key, {"profile": parsed, "tournaments": list(tournaments)})
+            db.save_source_snapshot(sid, key, {"profile": parsed, "tournaments": list(tournaments)},
+                                    fetched_at=fetched_at)
 
     selected = list(dict.fromkeys((account["source_id"], profile_id(account, SOURCES[account["source_id"]]))
                                    for account in accounts if account.get("source_id") in SOURCES))
@@ -2196,6 +2283,9 @@ def merge_accounts_endpoint(accounts: list[dict] = Body(...)):
     merged = aggregate_player_accounts(accounts)
     if len(merged["accounts"]) < 2:
         raise HTTPException(400, "Выберите два разных аккаунта")
+    matches = import_diagnostics.read_matches()
+    if matches and any(account.get("career_contains_protocol_rows") for account in merged["accounts"]):
+        sync_group_projection(merged, merged["accounts"], matches)
     return {"status": "ok", "merged_player": {**merged, "is_merged": True,
             "merged_accounts_count": len(merged["accounts"])}}
 
@@ -2277,16 +2367,50 @@ def get_players_endpoint(source: str = Query("liga5x5"), limit: int = Query(100,
         players = search_liga_source(source, "", status)[:limit]
     return {"source": source, "count": len(players), "players": players, "source_status": status}
 
-if __name__ == "__main__":
+def run_local_server():
+    import argparse
     import socket
-    def get_port():
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(('127.0.0.1', 8001))
-                return 8001
-            except OSError:
-                return 8002
+    from threading import Thread
+    import webbrowser
 
-    port = get_port()
-    print(f">>> Futsal Scout Hub доступен по адресу: http://localhost:{port}")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--open-browser", action="store_true")
+    args = parser.parse_args()
+    try:
+        preferred = int(os.environ.get("FUTSAL_SCOUT_PORT", "8001"))
+        if not 0 <= preferred <= 65535:
+            raise ValueError
+    except ValueError:
+        parser.error("FUTSAL_SCOUT_PORT: expected a port from 0 to 65535")
+
+    host = os.environ.get("FUTSAL_SCOUT_HOST", "127.0.0.1")
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        # Keep the selected port reserved through startup. A conflicting site
+        # must never be mistaken for this instance, including on Windows.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        candidates = [preferred] + ([preferred + 1] if 0 < preferred < 65535 else []) + [0]
+        for candidate in dict.fromkeys(candidates):
+            try:
+                listener.bind((host, candidate))
+                break
+            except OSError:
+                if candidate == 0:
+                    raise
+        port = listener.getsockname()[1]
+        address = "127.0.0.1" if host == "0.0.0.0" else host
+        url = f"http://{address}:{port}/"
+
+        class LocalServer(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets=sockets)
+                if self.started:
+                    print(f">>> Futsal Scout Hub: {url}", flush=True)
+                    if args.open_browser and os.environ.get("FUTSAL_SCOUT_OPEN_BROWSER") != "0":
+                        Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+
+        LocalServer(uvicorn.Config(app, host=host, port=port)).run(sockets=[listener])
+
+
+if __name__ == "__main__":
+    run_local_server()

@@ -436,6 +436,134 @@ class ImportHealthTests(unittest.TestCase):
         self.assertEqual(current["players"], richer["players"])
         self.assertEqual(len(imports.diagnostics()["history"]), 1)
 
+    def test_interrupted_inside_batch_resumes_after_last_committed_match(self):
+        def interrupted(url):
+            if url.endswith("/calendar"):
+                return calendar(3), OK
+            if url.endswith("/2"):
+                raise RuntimeError("process stopped")
+            return protocol(), OK
+
+        with self.assertRaisesRegex(RuntimeError, "process stopped"):
+            imports.recheck("ffge", 41, interrupted, title=TITLE)
+        self.assertEqual((self.tour()["loaded"], self.tour()["next"]), (1, 1))
+        db.init_db()
+        requests = []
+
+        def resume(url):
+            requests.append(url)
+            return protocol(), OK
+
+        result = imports.recheck("ffge", 41, resume)
+        self.assertEqual(requests, [league_url("ffge", 41, 2), league_url("ffge", 41, 3)])
+        self.assertEqual((result["resumed"], result["loaded"], result["next"]), (True, 3, None))
+        self.assertEqual(imports.diagnostics()["history"], [])
+
+    def test_cursor_and_protocol_rollback_as_one_unit(self):
+        def fetch(url):
+            return (calendar(1) if url.endswith("/calendar") else protocol()), OK
+
+        with patch.object(imports, "_sync_nagradion", side_effect=RuntimeError("failed before commit")):
+            with self.assertRaisesRegex(RuntimeError, "before commit"):
+                imports.recheck("ffge", 41, fetch, title=TITLE)
+        self.assertEqual((self.tour()["loaded"], self.tour()["next"]), (0, 0))
+        self.assertTrue(imports.recheck("ffge", 41, fetch)["resumed"])
+        self.assertEqual((self.tour()["loaded"], self.tour()["next"]), (1, None))
+
+    def test_old_background_pass_cannot_replace_a_manual_correction_or_its_status(self):
+        import match_staff
+        import player_career
+
+        imports.observe_calendar("ffge", 41, TITLE, calendar(1), OK, now=1)
+        imports.observe_protocol("ffge", 41, TITLE, 1, protocol(1), OK, now=2)
+        # The background job started at t=3 but had to wait for other fixtures.
+        imports.observe_calendar("ffge", 41, TITLE, calendar(1), OK, now=3)
+        imports.observe_protocol("ffge", 41, TITLE, 1, protocol(2), OK, now=4)
+        for at, page, status in ((5, protocol(1), OK), (6, None, {"status_code": 502})):
+            response = imports.observe_protocol("ffge", 41, TITLE, 1, page, status,
+                                                now=at, background_since=3)
+            self.assertEqual(response["status"], "ignored")
+        same = imports.observe_protocol("ffge", 41, TITLE, 1, protocol(2), OK, now=7)
+        self.assertFalse(same["changed"])
+        self.assertEqual(len(imports.diagnostics()["history"]), 1)
+        matches = imports.read_matches()
+        self.assertEqual(len(matches), 1)
+        self.assertFalse(matches[0]["stale"])
+        for pid, goals in ((1, 0), (2, 1)):
+            account = {"source_id": "ffge", "player_id": pid}
+            career = player_career.build_career([account], matches, [], sources=server.SOURCES)
+            self.assertEqual(career["totals"]["goals"], goals)
+        self.assertEqual(match_staff.build_dossier(matches, "А")["leaders"][0]["name"], "Игрок 2")
+        index = db.get_source_snapshot("ffge:tournaments:v1", "41")[0]
+        self.assertEqual({p["player_id"]: p["goals"] for p in index}, {1: 0, 2: 1})
+
+    def test_incomplete_success_preserves_roster_last_success_and_score(self):
+        from test_futsal_integration import match
+        full = match()
+        imports.save_protocol(full, now=1)
+        for at, missing in enumerate([
+            {**full, "players": full["players"][:1]},
+            {**full, "players": [{**full["players"][0], "goals": None}, full["players"][1]]},
+            {**full, "away_score": None},
+        ], start=2):
+            reply = imports.save_protocol(missing, now=at)
+            self.assertTrue(reply["kept"])
+            self.assertFalse(reply["changed"])
+            row, = imports.read_matches()
+            self.assertEqual((row["last_success"], row["stale"], row["import_status"]), (1, True, "partial"))
+            self.assertEqual((len(row["players"]), row["players"][0]["goals"], row["away_score"]), (2, 1, 0))
+        self.assertEqual(imports.diagnostics()["history"], [])
+        corrected = match(scorer="43")
+        corrected["home_score"] = 2
+        corrected["players"][1]["goals"] = 2
+        self.assertTrue(imports.save_protocol(corrected, now=5)["changed"])
+        self.assertFalse(imports.save_protocol(corrected, now=6)["changed"])
+        change, = imports.diagnostics()["history"]
+        self.assertEqual([c["field"] for c in change["changes"]], ["home_score", "goals", "goals"])
+        self.assertEqual(imports.read_matches()[0]["home_score"], 2)
+        self.assertFalse(imports.read_matches()[0]["stale"])
+
+    def test_empty_table_not_unpublished_or_template_and_retry_stays_local(self):
+        shell = html("<main id='app'></main>")
+        empty = html("<table><tr><th>Турнир</th></tr></table>")
+        roster = html("<table class='protocol'><tr><th>Игрок</th><th>Г</th></tr></table>")
+        sid = "ligastart"
+        self.assertEqual(imports.discover(sid, lambda _: (empty, OK))["status"], "empty_catalog")
+        self.assertEqual(imports.discover(sid, lambda _: (shell, OK))["status"], "parse_error")
+        imports.record_calendar(sid, 41, TITLE, [{"match_id": 1}, {"match_id": 2}])
+        requests = []
+        def fetch(url):
+            requests.append(url)
+            return roster, OK
+        reply = imports.recheck(sid, 41, fetch, match_id=2)
+        self.assertEqual((reply["status"], reply["calendar_total"], reply["checked"]), ("empty_protocol", 2, 1))
+        self.assertEqual(requests, [league_url(sid, 41, 2)])
+        self.assertEqual(imports.read_matches(), [])
+
+    def test_join_sport_icon_goal_reassigned_without_guestimate_on_missing_column(self):
+        sid = "liga5x5"
+        imports.record_calendar(sid, 41, TITLE, [
+            {"match_id": 1, "home_team": "А", "away_team": "Б", "home_score": 1, "away_score": 0}])
+        def page(scorer):
+            rows = []
+            for pid in (1, 2):
+                icon = '<i title="Гол"></i>' if pid == scorer else ""
+                rows.append(f'<li><a href="/player/{pid}">Игрок {pid}</a>{icon}</li>')
+            return html('<ul class="protocol" data-team="А">' + "".join(rows) + "</ul>")
+        for scorer in (1, 2, 2):
+            reply = imports.recheck(sid, 41, lambda _: (page(scorer), OK), match_id=1)
+            self.assertEqual(reply["status"], "ok")
+        saved, = imports.read_matches()
+        self.assertEqual([p["goals"] for p in saved["players"]], [0, 1])
+        self.assertIsNone(saved["players"][0]["played"])
+        self.assertIsNone(saved["players"][0]["assists"])
+        self.assertEqual(len(imports.diagnostics()["history"]), 1)
+        # A numeric table with no goals column is not a sparse icon list.
+        row = {"home_team": "А", "away_team": "Б", "home_score": 0,
+               "players": [{"team": "А", "goals": None}]}
+        imports._reconcile_sparse_goals(row)
+        self.assertIsNone(row["players"][0]["goals"])
+
     def test_only_loopback_same_origin_and_approved_numeric_selectors(self):
         def check(client, host, origin):
             headers = [(b"host", host.encode()), (b"origin", origin.encode())]

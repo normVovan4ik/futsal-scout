@@ -85,17 +85,21 @@ def get_source_snapshot(namespace: str, key: str):
         conn.close()
 
 
-def save_source_snapshot(namespace: str, key: str, value) -> None:
+def save_source_snapshot(namespace: str, key: str, value, *, fetched_at=None) -> bool:
+    """Do not let a slow older request replace a newer successful response."""
     conn = get_db()
     try:
         with conn:
-            conn.execute(
+            saved = conn.execute(
                 """INSERT INTO source_snapshots (namespace, snapshot_key, payload, fetched_at)
                    VALUES (?, ?, ?, ?)
                    ON CONFLICT (namespace, snapshot_key) DO UPDATE
-                   SET payload = excluded.payload, fetched_at = excluded.fetched_at""",
-                (namespace, key, json.dumps(value, ensure_ascii=False), time()),
+                   SET payload = excluded.payload, fetched_at = excluded.fetched_at
+                   WHERE excluded.fetched_at >= source_snapshots.fetched_at""",
+                (namespace, key, json.dumps(value, ensure_ascii=False),
+                 time() if fetched_at is None else fetched_at),
             )
+            return saved.rowcount == 1
     finally:
         conn.close()
 

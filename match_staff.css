@@ -65,7 +65,7 @@
 #staff-root .ms-pair { grid-template-columns: 1fr 1fr; margin-top: 1rem; }
 #staff-root .ms-settings, #staff-root .ms-filters { align-items: end; margin: 1rem 0; }
 #staff-root .ms-settings { grid-template-columns: 1fr 1fr 1.25fr; }
-#staff-root .ms-filters { grid-template-columns: 2fr 1fr 1fr; }
+#staff-root .ms-filters { grid-template-columns: 2fr 2fr minmax(140px, 1fr) minmax(140px, 1fr); }
 #staff-root label { display: block; }
 #staff-root label, #staff-root .ms-hint { color: var(--ms-secondary); font-size: 12px; font-weight: 600; }
 #staff-root label select, #staff-root label input { margin-top: .3rem; }
@@ -179,7 +179,7 @@
   #staff-root .ms-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   #staff-root .ms-facts div { padding: 9px; font-size: 11px; }
   #staff-root .ms-settings, #staff-root .ms-filters { grid-template-columns: 1fr 1fr; gap: 8px; }
-  #staff-root .ms-settings button, #staff-root .ms-filters label:first-child { grid-column: 1 / -1; }
+  #staff-root .ms-settings button, #staff-root .ms-filters label:nth-child(-n+2) { grid-column: 1 / -1; }
 }
 @media (max-width: 450px) {
   #staff-root .ms-pair { grid-template-columns: minmax(0, 1fr); gap: 8px; }

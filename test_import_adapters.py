@@ -166,6 +166,117 @@ class PublicImportAdapterTests(unittest.TestCase):
             self.assertIsNone(merge_events("liga5x5", data, page(changed)))
         self.assertIsNone(merge_events("liga5x5", {**data, "home_score": 1, "away_score": 1}, page(markup)))
 
+    def test_catalog_ignores_menu_shell_and_uses_full_archive_heading(self):
+        nav = '<nav><a href="/tournament/11/tables">Футзал Дети</a></nav>'
+        archive = """<a href="/tournament/11/tables">
+            <p class="blk-tarchive__title">Лига | Футзал Дети 12-13 г.р.</p></a>"""
+        self.assertEqual(catalog("ligastart", page(nav)), {})
+        self.assertEqual(catalog("ligastart", page(nav + archive)), {"11": "Лига | Футзал Дети 12-13 г.р."})
+
+    def test_valid_empty_tables_are_not_shells_or_unpublished_matches(self):
+        def table(kind, columns, rows=""):
+            return page(f'<table class="{kind}"><thead><tr>'
+                        + "".join(f"<th>{key}</th>" for key in columns)
+                        + f"</tr></thead><tbody>{rows}</tbody></table>")
+        meta = {}
+        self.assertEqual(catalog("ligastart", table("tournaments", ["Турнир", "Сезон"]), meta=meta), {})
+        self.assertTrue(meta["empty"])
+        self.assertEqual(parse_calendar("ffge", "12", table("calendar", ["Дата", "Счёт"])), [])
+        self.assertEqual(parse_protocol("liga5x5", table("protocol", ["Игрок", "Команда"])), {"empty": True})
+        self.assertIsNone(parse_protocol("liga5x5", table("protocol", ["Игрок", "Команда"],
+                                                          "<tr><td>Другая разметка</td></tr>")))
+        self.assertIsNone(parse_calendar("ligastart", "12", table("calendar", ["Дата", "Счёт"],
+                                                                  "<tr><td>Другое поле</td></tr>")))
+        self.assertIsNone(parse_protocol("ligastart", table("stats", ["Игрок", "И", "Г"])))
+        self.assertIsNone(parse_calendar("ffge", "12", page("<aside>Матчей пока нет</aside>")))
+        self.assertIsNone(parse_protocol("ffge", page("<aside>Протокол пока не опубликован</aside>")))
+
+    def test_fixture_clock_inside_score_cell_is_not_a_played_match(self):
+        markup = """<li class="blk-tcalendar__item js-tcal-game">
+            <a href="/match/123" class="blk-tcalendar__score">
+              <span class="blk-tcalendar__score-main">21:30</span></a></li>
+            <li class="blk-tcalendar__item js-tcal-game">
+            <a href="/match/124" class="blk-tcalendar__score">
+              <span class="blk-tcalendar__score-main">0 - 0</span></a></li>
+            <li class="blk-tcalendar__item js-tcal-game js-tcal-played">
+            <a href="/match/125" class="blk-tcalendar__score">
+              <span class="blk-tcalendar__score-main">0 - 0</span></a></li>"""
+        meta = {}
+        games = parse_calendar("ligastart", "11", page(markup), meta=meta)
+        self.assertEqual([g["match_id"] for g in games], ["125"])
+        self.assertEqual(meta["future"], 2)
+
+    def test_calendar_does_not_harvest_other_tournament_or_match_widgets(self):
+        other = """<a class="blk-tcalendar__tabs-text" href="/tournament/81/calendar?type=dates">Дата</a>
+            <a href="/match/72">5 - 0</a>"""
+        self.assertIsNone(parse_calendar("ligastart", "11", page(other)))
+        self.assertIsNone(parse_calendar("ffge", "11", page(
+            '<link rel="canonical" href="/tournament11/match/18">'
+            '<a href="/tournament11/match/12">5 - 0</a>')))
+
+    def test_protocol_recheck_uses_joinsport_game_score_and_checks_identity(self):
+        markup = """<a class="blk-matchheader__score-list" href="/match/88">
+            <div class="blk-matchheader__score-item">3</div>
+            <div class="blk-matchheader__score-item blk-matchheader__score-item-middle"></div>
+            <div class="blk-matchheader__score-item">0</div></a>
+            <a class="blk-matchheader__tournament" href="/tournament/71">Кубок</a>
+            <div class="protocol__unit"><li><a href="/player/6">А Б</a></li></div>"""
+        result = parse_protocol("liga5x5", page(markup), match_id=88, tournament_id=71)
+        self.assertEqual((result["home_score"], result["away_score"]), (3, 0))
+        self.assertIsNone(parse_protocol("liga5x5", page(markup), match_id=89, tournament_id=71))
+        self.assertIsNone(parse_protocol("liga5x5", page(markup), match_id=88, tournament_id=72))
+
+    def test_nuxt_header_score_and_assists_from_same_match_not_widget(self):
+        def team(number, *players):
+            return {"id": number, "name": f"Клуб {number}", "lineup": [{"players": list(players)}]}
+
+        def player(number, events):
+            return {"playerId": number, "fullName": f"Игрок {number}", "events": events}
+
+        sides = {"home": team(2, player(8, [{"type": "goals"}]), player(9, [])),
+                 "away": team(3, player(10, []))}
+        goal = {"icon": "goal", "team": "home", "author": {"playerId": 8},
+                "assistants": [{"playerId": 9}, {"playerId": 9}, {"playerId": 10}],
+                "scores": {"home": 1, "away": 0}}
+        scores = [{"type": "penalties", "values": {"home": 7, "away": 8}},
+                  {"type": "main", "id": 12, "values": {"home": 1, "away": 0}}]
+        info = {"info": {"status": "end"}, "score": scores, "teams": sides}
+        record = {"tournament": {"id": 41}, "teams": sides}
+        timeline = {"teams": sides, "timeline": [], "events": [goal]}
+        other = {"teams": {"home": team(54), "away": team(89)}, "timeline": [], "events": [goal]}
+        sample = nuxt([record, info, other, timeline, timeline])
+        result = parse_protocol("ffge", sample, tournament_id=41, match_id=12)
+        self.assertEqual((result["home_score"], result["away_score"]), (1, 0))
+        scorer, passer, rival = result["players"]
+        self.assertEqual(passer["assists"], 1)
+        self.assertTrue(passer["played"])
+        self.assertIsNone(scorer["assists"])
+        self.assertIsNone(rival["assists"])
+        self.assertIsNone(parse_protocol("ffge", sample, tournament_id=41, match_id=13))
+        self.assertIsNone(parse_protocol("ffge", sample, tournament_id=42, match_id=12))
+        self.assertIsNone(parse_protocol("ffge", nuxt([record, info, other]))["players"][1]["assists"])
+        sides["home"]["lineup"][0]["players"][1]["events"] = [{"type": "assists", "count": 1}]
+        richer = parse_protocol("ffge", nuxt([record, info, timeline]))
+        self.assertEqual(richer["players"][1]["assists"], 1)
+
+    def test_nuxt_empty_lineups_distinct_from_missing_or_malformed(self):
+        team = {"lineup": [{"players": []}]}
+        self.assertEqual(parse_protocol("ffge", nuxt({"tournament": {}, "teams": {
+            "home": team, "away": team}})), {"empty": True})
+        for malformed in ({"lineup": None}, {"lineup": [{"players": [{"newId": 8}]}]}, {}):
+            self.assertIsNone(parse_protocol("ffge", nuxt({"tournament": {}, "teams": {
+                "home": malformed, "away": team}})))
+
+    def test_table_keeps_real_zero_unknown_and_played_separate(self):
+        block = """<table class="protocol"><tr><th>Игрок</th><th>Г</th><th>Мин</th></tr>
+            <tr><td><a href="/player/11">Тест А</a></td><td>0</td><td>0</td></tr>
+            <tr><td><a href="/player/12">Тест Б</a></td><td>—</td><td>—</td></tr>
+            <tr><td><a href="/player/13">Тест В</a></td><td>1</td><td></td></tr></table>"""
+        a, b, c = parse_protocol("ligastart", page(block))["players"]
+        self.assertEqual((a["goals"], a["played"]), (0, False))
+        self.assertEqual((b["goals"], b["played"]), (None, None))
+        self.assertEqual((c["goals"], c["played"]), (1, True))
+
 
 if __name__ == "__main__":
     unittest.main()

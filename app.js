@@ -380,6 +380,16 @@ async function doGlobalSearch(refresh) {
       : sources.some(source => !source.ok)
         ? "В доступных данных игрок не найден. Часть источников недоступна."
         : "Игрок не найден. Попробуйте поиск по фамилии.";
+    if (!pending) {
+      const importButton = document.createElement("button");
+      importButton.type = "button";
+      importButton.className = "scout-feature-link mt-3";
+      importButton.textContent = "Загрузить протоколы турнира";
+      importButton.onclick = () => switchTab("imports");
+      const action = document.createElement("div");
+      action.appendChild(importButton);
+      empty.appendChild(action);
+    }
     cardsContainer.appendChild(empty);
   }
   appendProfileMergeOptions(cardsContainer, data.results);
@@ -492,7 +502,7 @@ async function doGlobalSearch(refresh) {
           '<span class="text-amber-400 font-bold">' + displayMatches(player, "total_matches") + '</span> матчей · ' +
           (player.protocol_matches > 0 ? 'В протоколах: ' + player.protocol_matches + ' · ' : '') +
 
-          '<span class="text-amber-400 font-bold">' + player.total_goals + '</span> голов · ' +
+          '<span class="text-amber-400 font-bold">' + (player.goals_known === false ? "—" : player.total_goals) + '</span> голов · ' +
 
           '<span class="text-sky-400 font-bold">' + displayAssists(player, "total_assists") + '</span> пасов · ' +
 
@@ -504,6 +514,7 @@ async function doGlobalSearch(refresh) {
 
         '</div>' +
 
+        (player.stats_partial?.length ? '<p class="text-[11px] text-slate-400 mb-2">По доступным данным. Покрытие и источники указаны в карьере.</p>' : '') +
         '<div class="flex flex-wrap gap-1.5 items-center"><span class="text-[11px] font-bold text-slate-400 uppercase mr-1">Команды:</span>' + (teamsBadges || '<span class="text-xs text-slate-500">Команда не указана</span>') + '</div>' +
 
       '</div>' +
@@ -586,6 +597,8 @@ function loadSingleAccount(foundPlayer, targetAcc) {
     total_matches: targetAcc.matches,
     matches_known: targetAcc.matches_known,
 
+    goals_known: targetAcc.goals_known,
+    stats_partial: targetAcc.stats_partial,
     total_goals: targetAcc.goals,
 
     total_assists: targetAcc.assists,
@@ -725,7 +738,7 @@ function loadMergedPlayerToCard(player) {
 
     teamMatches: player.matches_known === false ? null : player.total_matches,
 
-    goals: player.total_goals,
+    goals: player.goals_known === false ? null : player.total_goals,
 
     assists: player.assists_known === false ? null : player.total_assists,
 
@@ -745,7 +758,7 @@ function loadMergedPlayerToCard(player) {
 
 
 
-  confetti({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
+  window.confetti?.({ particleCount: 50, spread: 60, origin: { y: 0.7 } });
 
 }
 
@@ -1093,7 +1106,7 @@ function applyStatsToInputs(s) {
 
   document.getElementById("input-team-matches").value = s.teamMatches ?? s.matches ?? "";
 
-  document.getElementById("input-goals").value = s.goals;
+  document.getElementById("input-goals").value = s.goals ?? "";
 
   document.getElementById("input-assists").value = s.assists ?? "";
 
@@ -1197,7 +1210,7 @@ async function saveCurrentToFavorites() {
 
     if (!res.ok) throw new Error("Ошибка сохранения");
 
-    confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
+    window.confetti?.({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
 
     alert("⭐ Игрок «" + name + "» успешно сохранен в базу данных!");
 
@@ -1697,7 +1710,7 @@ function loadRealPlayerToCard(player) {
 
 
 
-  confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
+  window.confetti?.({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
 
 }
 
@@ -2349,8 +2362,17 @@ function updateBadges(data) {
 
 
 function initRadar() {
+  const canvas = document.getElementById("skillsRadar");
+  if (!canvas) return;
+  if (typeof window.Chart !== "function") {
+    const note = document.createElement("p");
+    note.className = "text-sm text-slate-400";
+    note.textContent = "График недоступен, но показатели игрока можно посмотреть без него.";
+    canvas.replaceWith(note);
+    return;
+  }
+  const ctx = canvas.getContext("2d");
 
-  const ctx = document.getElementById("skillsRadar").getContext("2d");
 
   radarChart = new Chart(ctx, {
 
@@ -3026,22 +3048,23 @@ async function exportCard() {
     const canvas = await renderCardToCanvasUltraHd();
 
     // Проверка на tainted canvas при конвертации в blob
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        throw new Error("Не удалось создать Blob через Canvas 2D");
-      }
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.download = fileName;
-      link.href = url;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      confetti({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
-    }, "image/png", 1.0);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Не удалось создать PNG");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.download = fileName;
+    link.href = url;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.confetti?.({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
   } catch (canvasErr) {
     console.warn("Canvas 2D render fallback to html2canvas onclone:", canvasErr);
 
     // 2. Fallback через html2canvas с идеальным клонированием DOM (скрывает блик и чинит золотой шрифт)
+    if (typeof window.html2canvas !== "function") {
+      alert("Не удалось сохранить PNG. Дополнительный модуль экспорта не загрузился.");
+      return;
+    }
     const origTransform = card.style.transform;
     card.style.transform = "none";
 
@@ -3081,7 +3104,7 @@ async function exportCard() {
       link.download = fileName;
       link.href = htmlCanvas.toDataURL("image/png");
       link.click();
-      confetti({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
+      window.confetti?.({ particleCount: 70, spread: 60, origin: { y: 0.8 } });
     }).catch(err => {
       card.style.transform = origTransform;
       alert("Не удалось экспортировать картинку: " + err);
@@ -6153,7 +6176,7 @@ function applyCustomAvatar(dataUrl) {
 
   saveCardStateToStorage();
 
-  confetti({ particleCount: 30, spread: 50, origin: { y: 0.8 } });
+  window.confetti?.({ particleCount: 30, spread: 50, origin: { y: 0.8 } });
 
 }
 
@@ -6991,7 +7014,7 @@ function renderBenchCards() {
 
             <span class="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">${p.position || 'ALA'}</span>
 
-            <span class="text-[10px] font-black text-amber-400">${ovr} OVR</span>
+            <span class="text-[10px] font-black text-amber-400" title="Расчётная оценка, не статистика лиги">${p.matches == null || p.assists == null || p.goals == null ? "≈ " : ""}${ovr} OVR</span>
 
             ${isAlreadyOnField ? '<span class="text-[9px] font-bold text-emerald-400">На поле</span>' : ''}
 
@@ -6999,7 +7022,7 @@ function renderBenchCards() {
 
           <h4 class="font-black text-white truncate text-xs mt-0.5">${p.name}</h4>
 
-          <p class="text-[10px] text-slate-400">${p.matches} игр · <b class="text-amber-400">${p.goals} г</b> · <b class="text-sky-400">${p.assists} п</b></p>
+          <p class="text-[10px] text-slate-400">${displayMatches(p)} игр · <b class="text-amber-400">${p.goals ?? "—"} г</b> · <b class="text-sky-400">${displayAssists(p)} п</b></p>
 
         </div>
 
@@ -7115,7 +7138,7 @@ function assignPlayerToSlot(player, slotId) {
 
   updateSquadAnalytics();
 
-  confetti({ particleCount: 35, spread: 50, origin: { y: 0.7 } });
+  window.confetti?.({ particleCount: 35, spread: 50, origin: { y: 0.7 } });
 
 }
 
@@ -7271,6 +7294,10 @@ function exportLineupCourt() {
 
 
 
+  if (typeof window.html2canvas !== "function") {
+    alert("Экспорт расстановки недоступен: не загрузился модуль PNG.");
+    return;
+  }
   html2canvas(container, {
 
     scale: 2,
@@ -7289,7 +7316,7 @@ function exportLineupCourt() {
 
     link.click();
 
-    confetti({ particleCount: 60, spread: 70, origin: { y: 0.6 } });
+    window.confetti?.({ particleCount: 60, spread: 70, origin: { y: 0.6 } });
 
   }).catch(err => {
 

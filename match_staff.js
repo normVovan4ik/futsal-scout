@@ -257,9 +257,14 @@
   };
 
   function dossierHTML(data) {
-    if (!data) return `<p class="ms-muted">Из каталога доступна только модель состава. Это не результаты игр соперника.</p>`;
+    if (!data) return `<p class="ms-eyebrow">Демо · соперник из каталога</p>
+      <p class="ms-muted">Для сравнения используем модель состава, а не результаты реальных матчей.</p>`;
     const { coverage: c, totals: t, leaders, results, notes } = data;
-    return `<div class="ms-facts">
+    if (!c.matches) return `<p class="ms-notes">${notes.map(esc).join(" ")}</p>
+      ${data.since || data.until ? '<button type="button" class="ms-link" data-act="clear-period">Сбросить даты</button>' :
+        `<button type="button" class="ms-link" data-act="imports" data-source="${esc(data.source_id)}">Проверить импорт турнира</button>`}`;
+    return `<p class="ms-eyebrow">Реальные данные · сохранённые протоколы 5×5</p>
+    <div class="ms-facts">
       <div><strong>${c.matches}</strong>протоколов</div>
       <div><strong>${c.scored}</strong>со счётом</div>
       <div><strong>${c.rosters}</strong>с составом</div>
@@ -376,7 +381,7 @@
   }
 
   function refreshSquads(s) {
-    $("roster").textContent = s.example ? "Показан учебный состав из каталога, не твоя пятёрка." :
+    $("roster").textContent = s.example ? "Демо · обе пятёрки собраны из учебного каталога, не из избранного." :
       `Кандидаты из пятёрки и избранного: ${s.pool.size}. ${s.pool.size < 5 ? "Заполни пятёрку или открой пример." : "Пустые места дополнены из избранного."}`;
     $("example").hidden = !s.example && Object.keys(s.teams).length < 2;
     $("example").textContent = s.example ? "Вернуть моих игроков" : "Попробовать на примере";
@@ -390,7 +395,7 @@
     const diff = a.points - b.points;
     const headline = Math.abs(diff) < 0.005 ? "По средним очкам варианты равны" :
       `Вариант ${diff > 0 ? "A" : "B"}: +${number(Math.abs(diff))} очка за игру`;
-    return `<p class="ms-eyebrow">${example ? "Симуляция · учебный состав" : "Симуляция · моя пятёрка"}</p>
+    return `<p class="ms-eyebrow">Результат модели · ${example ? "демонстрационный состав" : "моя пятёрка"}</p>
       <h4>${headline}</h4>
       <div class="ms-columns">${[a, b].map((r, i) =>
         `<div class="ms-score"><div class="ms-title"><b>Вариант ${i ? "B" : "A"}</b>
@@ -436,13 +441,26 @@
       return `<optgroup label="${catalogue ? "Каталог · только модель" : "Из протоколов 5×5"}">${options.join("")}</optgroup>`;
     });
     $("opponent").innerHTML = groups.join("");
-    s.selected = $("opponent").value;
+    const selected = $("opponent").value;
+    if (selected !== s.selected) s.tournament = "";
+    s.selected = selected;
+    renderTournaments(s);
+  }
+
+  function renderTournaments(s) {
+    const team = s.opponents.find(t => opponentsKey(t) === s.selected);
+    const tours = team?.tournaments || [];
+    if (!tours.some(t => t.id === s.tournament)) s.tournament = "";
+    $("tournament").innerHTML = option("", tours.length ? "Все турниры" : "Нет турниров", s.tournament) +
+      tours.map(t => option(t.id, `${t.name} · №${t.id}`, s.tournament)).join("");
+    $("tournament").disabled = !tours.length;
+    $("since").disabled = $("until").disabled = !team || !!team.catalogue;
   }
 
   function showImportState(s, warnings) {
     const text = [];
     if (s.unavailable) text.push("Не удалось прочитать локальные протоколы. Доступен только учебный каталог.");
-    else if (!s.hasClubs) text.push("В базе пока нет команд из протоколов 5×5. Составы из каталога — примеры.");
+    else if (!s.hasClubs) text.push("Нет команд из протоколов 5×5. В импорте выбери турнир 5×5 и загрузи календарь и протоколы.");
     for (const warning of warnings || []) {
       text.push(warning.source_name + " · " + warning.reason + ".");
     }
@@ -463,9 +481,10 @@
     notice("");
     try {
       if (!item) throw Error("Нет доступных команд. Проверь импорт.");
-      const since = $("since").value, until = $("until").value;
+      const since = !item.catalogue && $("since").value, until = !item.catalogue && $("until").value;
       if (since && until && since > until) throw Error("Начало периода позже его окончания.");
       const query = new URLSearchParams({ team: item.team, source_id: item.source_id || "" });
+      if (s.tournament) query.set("tournament_id", s.tournament);
       if (since) query.set("since", since);
       if (until) query.set("until", until);
       const data = item.catalogue ? null : await api(`/staff/dossier?${query}`);
@@ -494,7 +513,7 @@
     $("run").disabled = true;
     $("results").replaceChildren();
     $("basis").textContent = "";
-    $("opponent").disabled = true;
+    $("opponent").disabled = $("tournament").disabled = true;
     $("dossier").textContent = "Загружаем команды…";
     let clubs = [];
     try {
@@ -524,10 +543,14 @@
       const node = event.target;
       const section = node.closest("[data-squad]");
       if (!section) {
-        if (["ms-opponent", "ms-since", "ms-until"].includes(node.id)) {
+        if (["ms-opponent", "ms-tournament", "ms-since", "ms-until"].includes(node.id)) {
           if ($("opponent").disabled) return;
-          if (node.id === "ms-opponent") s.chosen = true;
-          s.selected = $("opponent").value;
+          if (node.id === "ms-opponent") {
+            s.chosen = true;
+            s.selected = $("opponent").value;
+            s.tournament = "";
+            renderTournaments(s);
+          } else if (node.id === "ms-tournament") s.tournament = node.value;
           getDossier(s);
         } else if (s.autorun) compare(s);
         return;
@@ -565,6 +588,10 @@
       const command = target.dataset.act;
       notice("");
       if (command === "imports") return window.FutsalImports.goTo(target.dataset.source);
+      if (command === "clear-period") {
+        $("since").value = $("until").value = "";
+        return getDossier(s);
+      }
       if (command === "run") return compare(s);
       if (command === "reload") return reload(s);
       if (command === "lineup" || command === "example") {
@@ -596,7 +623,7 @@
     const old = state;
     const oldValues = ["since", "until", "count", "seed"].map(key => $(key)?.value);
     const s = state = {
-      request: 0, revision: 0, busy: true, selected: old?.selected || "",
+      request: 0, revision: 0, busy: true, selected: old?.selected || "", tournament: old?.tournament || "",
       lineup: lineup || [], formation: formation || "1-2-1", formations, teams: teams || {},
       ratings, opponents: [], opponent: null, own: [], squads: {}, pool: new Map(),
       chosen: !!old?.chosen, hasClubs: !!old?.hasClubs, ready: false
@@ -608,6 +635,7 @@
         <div class="ms-title"><div><p class="ms-eyebrow">01 · Данные протоколов</p><h2>Досье соперника</h2></div>
           <button class="ms-link" type="button" data-act="reload">Обновить досье</button></div>
         <div class="ms-filters"><label>Соперник · 5×5<select id="ms-opponent"></select></label>
+          <label>Турнир<select id="ms-tournament" disabled></select></label>
           <label>С даты<input id="ms-since" type="date"></label><label>По дату<input id="ms-until" type="date"></label></div>
         <p id="ms-offline" class="ms-notes" role="status"></p>
         <button type="button" hidden class="ms-link" id="ms-imports" data-act="imports">Открыть импорт турниров</button>

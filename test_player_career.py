@@ -225,6 +225,57 @@ class CareerTest(unittest.TestCase):
         statuses[0]["tournaments"] = []
         self.assertEqual(endpoint(payload)["import_warnings"], [])
 
+    def test_overlapping_season_spelling_and_club_spacing_do_not_double_count(self):
+        game = protocol("ffge", 10, 3, 44, goals=1, played=True, team="Орёл  67",
+                        season="2025/26", fmt="6×6")
+        club = summary(detail="club", season="25/26", team="ОРЕЛ 67", goals=23,
+                       tournament_id=None, format="6×6")
+        other = {**club, "season": "2024/25", "goals": 7}
+        result = project([game], [club, other])
+        self.assertEqual(result["totals"]["goals"], 8)
+        self.assertEqual(result["options"]["seasons"], ["2025/26", "2024/25"])
+        self.assertEqual(project([game], [club], season="25/26")["totals"]["goals"], 1)
+        self.assertEqual(project([game], [club], season="2025/26")["totals"]["goals"], 1)
+        self.assertEqual(project([game], [{**club, "format": "8×8"}])["totals"]["goals"], 24)
+        self.assertEqual(result["items"][0]["values"]["goals"], 23)  # attributed, excluded
+
+    def test_partial_profile_supplies_only_published_fields_with_their_original_links(self):
+        table_url = SOURCES["ffge"]["base_url"] + "/tournament10/player/44"
+        player_url = SOURCES["ffge"]["base_url"] + "/player/44"
+        table = {"player_id": 44, "team": "Спутник", "player_url": table_url,
+                 "division": "Футзал 2025/26", "career_stats": {"goals": 0, "assists": 1}}
+        profile = {"tournament_id": "10", "tournament_name": "Футзал 2025/26", "team": "Спутник",
+                   "source_url": player_url, "goals": None, "assists": 0, "matches": 7}
+
+        class Store:
+            @staticmethod
+            def get_source_snapshots(_):
+                return {"10": ([table], 10)}
+
+            @staticmethod
+            def get_source_snapshot(*_):
+                return {"profile": {"career_rows": [profile]}}, 20
+
+        with patch.dict("sys.modules", {"db": Store}):
+            rows = read_career_summaries([A], SOURCES)
+        result = project(summaries=rows)
+        self.assertEqual([result["totals"][k] for k in ("matches", "goals", "assists")], [7, 0, 0])
+        item, = result["items"]
+        refs = {ref["source_url"]: ref["fields"] for ref in item["references"]}
+        self.assertEqual(refs[table_url], ["goals"])
+        self.assertEqual(refs[player_url], ["matches", "assists"])
+
+    def test_projected_card_is_not_a_second_summary_and_identity_is_checked(self):
+        original = {"source_id": "ligastart", "player_id": "44", "career_stats": {"goals": 3, "assists": 0}}
+        card = {**original, "career_source_account": original, "career_contains_protocol_rows": True,
+                "career_stats": {"goals": 1000}, "teams": [{"team_name": "Итого", "goals": 1000}]}
+        with patch.dict("sys.modules", {"db": type("EmptyStore", (), {"get_source_snapshot": staticmethod(lambda *_: None)})}):
+            row, = read_career_summaries([card], SOURCES)
+            self.assertEqual((row["goals"], row["assists"]), (3, 0))
+            for mismatched in ({"player_id": 45}, {"source_id": "ffge"}, {"verified": False}):
+                wrong = {**card, "career_source_account": {**original, **mismatched}}
+                self.assertEqual(read_career_summaries([wrong], SOURCES), [])
+
     def test_api_reads_current_revision_for_both_players(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

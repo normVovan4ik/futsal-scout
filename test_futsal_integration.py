@@ -101,6 +101,45 @@ class FutsalIntegrationTest(unittest.TestCase):
         self.assertEqual(len(imports.read_matches()), 1)
         self.assertEqual(self.career(43)["goals"], 1)
 
+    def test_search_and_card_use_corrected_protocol_not_old_cached_league_total(self):
+        from urllib.parse import urlencode
+
+        # This cache remains old after a scorer correction, mimicking the
+        # provider exposing an outdated aggregate alongside a current protocol.
+        stale = [{"source_id": "ffge", "source_name": "ФФГЕ", "player_id": str(pid),
+                  "name": "Тестов " + name, "matches_known": True,
+                  "matches": 1, "goals": g, "assists": None, "teams": []}
+                 for pid, name, g in [(42, "Иван", 1), (43, "Олег", 0)]]
+
+        def search_ffge(_q, status):
+            status["ok"] = True
+            return stale
+
+        with (patch.object(server, "search_liga_source", return_value=[]),
+              patch.object(server, "search_ekabyte_source", return_value=[]),
+              patch.object(server, "search_ffge_source", side_effect=search_ffge)):
+            imports.save_protocol(match(), now=100)
+            imported = imports.save_protocol(match(scorer="43"), now=102)
+            self.assertTrue(imported["changed"])
+            imports.save_protocol(match(), now=101)
+            imports.save_protocol(match(scorer="43"), now=103)
+            status, found = self.http("/api/search?" + urlencode({"q": "Тестов"}))
+
+        self.assertEqual(status, 200)
+        self.assertEqual({p["name"]: p["total_goals"] for p in found["results"]},
+                         {"Тестов Иван": 0, "Тестов Олег": 1})
+        for player in found["results"]:
+            account, = player["accounts"]
+            self.assertEqual(account["goals"], self.career(account["player_id"])["goals"])
+            self.assertEqual(account["teams"][0]["goals"], account["goals"])
+            self.assertFalse(player["assists_known"])
+
+    def test_snapshot_rejects_late_result(self):
+        self.assertTrue(db.save_source_snapshot("ffge", "test", ["old"], fetched_at=100))
+        self.assertTrue(db.save_source_snapshot("ffge", "test", ["new"], fetched_at=120))
+        self.assertFalse(db.save_source_snapshot("ffge", "test", ["late"], fetched_at=110))
+        self.assertEqual(db.get_source_snapshot("ffge", "test"), (["new"], 120))
+
     def test_first_import_feeds_search_career_and_staff_without_live_search(self):
         from urllib.parse import urlencode
         from test_import_diagnostics import calendar, protocol, OK
@@ -180,6 +219,16 @@ class ImportHttpTest(unittest.TestCase):
             call(self.canonical, allow_redirects=False),
         ])
         pause.assert_called_once()
+
+    def test_valid_host_redirect_to_unrelated_route_is_not_imported(self):
+        for destination in ("/login", "/tournament/13/calendar", "/tournament/12/calendar?round_id=7"):
+            redirect = {"status_code": 302, "location": destination}
+            with self.subTest(destination=destination), patch.object(
+                    server, "get_soup_with_status", return_value=(None, redirect)) as get:
+                page, status = server.fetch_import_page(self.url)
+                self.assertIsNone(page)
+                self.assertTrue(status["route_changed"])
+                get.assert_called_once()
 
     def test_no_request_to_external_destination_or_retry_on_restriction(self):
         for status in ({"status_code": 302, "location": "https://example.test"},
